@@ -7,6 +7,7 @@ Firmware ESP32 + app Flutter cho nhà kính thông minh: cảm biến, bơm / đ
 | Thư mục | Mô tả |
 |---------|--------|
 | `SmartFarm_ESP32.ino` | Firmware ESP32 nhà kính (AUTO/MANUAL, MQTT WSS) |
+| `SmartFarm_ESP8266/` | Firmware ESP8266: WiFi portal, OLED 0.96, đất A0, relay D5 active-LOW |
 | `mobile/` | App Flutter (Android + iOS) |
 | `leaf_ai/` | Server AI sâu bệnh + firmware ESP32-CAM Capture |
 | `.github/workflows/release.yml` | Build APK + IPA và tạo GitHub Release |

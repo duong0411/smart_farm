@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:mqtt_client/mqtt_client.dart';
@@ -320,6 +319,17 @@ class MqttService extends ChangeNotifier {
         lastUpdate: now,
         online: true,
       );
+    } else if (topic.contains('_rules/status')) {
+      final onPct = (json['soilOnPct'] as num?)?.toInt();
+      final offPct = (json['soilOffPct'] as num?)?.toInt();
+      final mode = json['mode']?.toString();
+      _state = _state.copyWith(
+        soilOnPct: onPct ?? _state.soilOnPct,
+        soilOffPct: offPct ?? _state.soilOffPct,
+        mode: mode ?? _state.mode,
+        lastUpdate: now,
+        online: true,
+      );
     }
 
     notifyListeners();
@@ -350,6 +360,26 @@ class MqttService extends ChangeNotifier {
 
   void setMode(bool auto) {
     publish('cmnd/${_chipId}_mode/POWER', auto ? 'AUTO' : 'MANUAL');
+  }
+
+  /// Ngưỡng % ẩm đất: bật khi < [onPct], tắt khi >= [offPct]
+  void setSoilThresholds({required int onPct, required int offPct}) {
+    var on = onPct.clamp(0, 100);
+    var off = offPct.clamp(0, 100);
+    if (on > off) {
+      final t = on;
+      on = off;
+      off = t;
+    }
+    final payload =
+        '{"soilOnPct":$on,"soilOffPct":$off,"mode":"${_state.mode}"}';
+    publish('cmnd/${_chipId}_rules/SET', payload);
+    _state = _state.copyWith(soilOnPct: on, soilOffPct: off);
+    notifyListeners();
+  }
+
+  void requestRules() {
+    publish('cmnd/${_chipId}_rules/GET', 'GET');
   }
 
   void calibrateCo2() {

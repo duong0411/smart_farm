@@ -4,7 +4,7 @@ class FarmState {
   final bool mqttConnected;
   final double temp;
   final double humi;
-  final int soil;
+  final int soil; // % độ ẩm đất (ESP8266) hoặc ADC (ESP32 cũ)
   final int water;
   final bool waterEmpty;
   final int co2Raw;
@@ -15,6 +15,8 @@ class FarmState {
   final bool fan1;
   final bool fan2;
   final String mode; // AUTO | MANUAL
+  final int soilOnPct; // bật bơm khi ẩm < ngưỡng
+  final int soilOffPct; // tắt bơm khi ẩm >= ngưỡng
   final DateTime? lastUpdate;
 
   const FarmState({
@@ -34,6 +36,8 @@ class FarmState {
     this.fan1 = false,
     this.fan2 = false,
     this.mode = 'AUTO',
+    this.soilOnPct = 40,
+    this.soilOffPct = 55,
     this.lastUpdate,
   });
 
@@ -56,6 +60,8 @@ class FarmState {
     bool? fan1,
     bool? fan2,
     String? mode,
+    int? soilOnPct,
+    int? soilOffPct,
     DateTime? lastUpdate,
   }) {
     return FarmState(
@@ -75,6 +81,8 @@ class FarmState {
       fan1: fan1 ?? this.fan1,
       fan2: fan2 ?? this.fan2,
       mode: mode ?? this.mode,
+      soilOnPct: soilOnPct ?? this.soilOnPct,
+      soilOffPct: soilOffPct ?? this.soilOffPct,
       lastUpdate: lastUpdate ?? this.lastUpdate,
     );
   }
@@ -99,6 +107,8 @@ class FarmState {
       fan1: onOff(j['fan1']),
       fan2: onOff(j['fan2']),
       mode: (j['mode'] ?? 'AUTO').toString(),
+      soilOnPct: (j['soilOnPct'] as num?)?.toInt() ?? 40,
+      soilOffPct: (j['soilOffPct'] as num?)?.toInt() ?? 55,
       lastUpdate: DateTime.now(),
     );
   }
