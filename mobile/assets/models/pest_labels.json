@@ -4,8 +4,16 @@
   "ultralytics": "8.4.216",
   "task": "detect",
   "input": 640,
-  "mean": [0, 0, 0],
-  "std": [255, 255, 255],
+  "mean": [
+    0,
+    0,
+    0
+  ],
+  "std": [
+    255,
+    255,
+    255
+  ],
   "output": "output0 [1, 9, 8400] = cx,cy,w,h + 5 class scores",
   "labels": [
     "cam_bien_nhiet_do",
