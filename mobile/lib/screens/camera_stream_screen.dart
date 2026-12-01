@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -27,6 +28,7 @@ class _CameraStreamScreenState extends State<CameraStreamScreen> {
   bool _busy = false;
   bool _detectOn = true;
   int _lastInferFrame = -1;
+  DateTime? _lastPestPub;
   Timer? _timer;
 
   static const _palette = <Color>[
@@ -79,11 +81,48 @@ class _CameraStreamScreenState extends State<CameraStreamScreen> {
         _dets = dets ?? const [];
         _aiError = dets == null ? PestNcnn.instance.lastError : null;
       });
+      if (dets != null) {
+        _publishPestCounts(context.read<MqttService>(), dets);
+      }
     } catch (e) {
       if (mounted) setState(() => _aiError = e.toString());
     } finally {
       _busy = false;
     }
+  }
+
+
+  /// Publish đếm class `sau` → tele/{chip}_pest/status cho Xiaozhi MCP.
+  void _publishPestCounts(MqttService mqtt, List<PestDetection> dets) {
+    if (!mqtt.isConnected || mqtt.chipId.isEmpty) return;
+    final now = DateTime.now();
+    if (_lastPestPub != null &&
+        now.difference(_lastPestPub!) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastPestPub = now;
+    final byClass = <String, int>{
+      for (final lab in PestNcnn.labels) lab: 0,
+    };
+    for (final d in dets) {
+      byClass[d.label] = (byClass[d.label] ?? 0) + 1;
+    }
+    final sau = byClass['sau'] ?? 0;
+    final payload = jsonEncode({
+      'sau': sau,
+      'sau_vi': 'Sâu bọ',
+      'total_objects': dets.length,
+      'by_class': byClass,
+      'by_class_vi': {
+        for (final e in byClass.entries)
+          (PestNcnn.viLabels[e.key] ?? e.key): e.value,
+      },
+      'source': 'mobile-ncnn',
+      'model': 'bestsau→pest.ncnn',
+      'chip': mqtt.chipId,
+      'ts': now.toUtc().toIso8601String(),
+    });
+    mqtt.publish('tele/${mqtt.chipId}_pest/status', payload);
   }
 
   @override

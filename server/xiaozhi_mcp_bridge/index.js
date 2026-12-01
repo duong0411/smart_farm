@@ -76,6 +76,8 @@ const cache = {
     soilOffPct: null,
   },
   camOnline: false,
+  pest: null,
+  pestUpdatedAt: 0,
   updatedAt: 0,
 };
 
@@ -135,6 +137,7 @@ function connectMqtt() {
       `tele/${DEV.water}/status`,
       `tele/${CHIP_ID}/status`,
       `tele/${CAM_DEV}/status`,
+      `tele/${CAM_CHIP_ID}_pest/status`,
       `tele/${SOIL_DEV.vitals}/status`,
       `tele/${SOIL_DEV.soil}/status`,
       `tele/${SOIL_DEV.pump}/status`,
@@ -161,6 +164,17 @@ function connectMqtt() {
       if (raw.startsWith('{')) json = JSON.parse(raw);
     } catch (_) {
       /* plain */
+    }
+
+    if (topic.includes(`/${CAM_CHIP_ID}_pest/`) || topic.endsWith(`${CAM_CHIP_ID}_pest/status`)) {
+      if (json) {
+        cache.pest = json;
+        cache.pestUpdatedAt = Date.now();
+        console.log(
+          `[MQTT] pest cache sau=${json.sau ?? json.count_sau ?? '?'} source=${json.source || '?'}`,
+        );
+      }
+      return;
     }
 
     if (topic.includes(`${CAM_DEV}/`)) {
@@ -405,13 +419,19 @@ function tools() {
       inputSchema: { type: 'object', properties: {} },
     },
     {
+      name: 'read_pest_count',
+      description:
+        'Đếm sâu bọ (class sau / Sâu bọ) từ camera ESP32-CAM qua MQTT tele/{chip}_pest/status. Nguồn: bestsau YOLO (pest_mqtt_counter) hoặc app mobile ncnn. Dùng khi hỏi “có bao nhiêu sâu”.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
       name: 'read_pest_alerts',
       description:
-        'Đọc cảnh báo sâu bệnh / bệnh lá gần nhất từ Leaf AI server (GET /api/leaf/alerts). Giải thích ngắn cho nông dân, không chẩn đoán y khoa.',
+        'Tổng hợp: (1) số sâu bọ class sau từ camera MQTT nếu có; (2) cảnh báo bệnh lá Leaf AI :3090 (KHÔNG phải đếm sâu YOLO). Hỏi sâu bọ ưu tiên read_pest_count.',
       inputSchema: {
         type: 'object',
         properties: {
-          limit: { type: 'integer', description: 'Số bản ghi tối đa (1-20), mặc định 5' },
+          limit: { type: 'integer', description: 'Số bản ghi bệnh lá Leaf AI (1-20), mặc định 5' },
         },
       },
     },
@@ -443,6 +463,46 @@ function ageSec() {
   return cache.updatedAt ? Math.round((Date.now() - cache.updatedAt) / 1000) : null;
 }
 
+
+function pestAgeSec() {
+  return cache.pestUpdatedAt ? Math.round((Date.now() - cache.pestUpdatedAt) / 1000) : null;
+}
+
+function readPestCountPayload() {
+  const p = cache.pest;
+  if (!p) {
+    return {
+      so_sau_bo: null,
+      class: 'sau',
+      label_vi: 'Sâu bọ',
+      loi: 'Chưa có tele/' + CAM_CHIP_ID + '_pest/status',
+      goi_y:
+        'Chạy server/pest_mqtt_counter (bestsau.onnx trên frame cam MQTT) hoặc mở tab Camera app mobile (ncnn) để publish đếm sâu.',
+      cam_chip: CAM_CHIP_ID,
+      topic: `tele/${CAM_CHIP_ID}_pest/status`,
+    };
+  }
+  const sau = Number(p.sau ?? p.count_sau ?? p.sau_count ?? 0);
+  return {
+    so_sau_bo: sau,
+    class: 'sau',
+    label_vi: 'Sâu bọ',
+    by_class: p.by_class || null,
+    by_class_vi: p.by_class_vi || null,
+    total_objects: p.total_objects ?? null,
+    source: p.source || 'mqtt-pest',
+    model: p.model || null,
+    chip: p.chip || CAM_CHIP_ID,
+    ts: p.ts || null,
+    du_lieu_cu_giay: pestAgeSec(),
+    topic: `tele/${CAM_CHIP_ID}_pest/status`,
+    tra_loi_goi_y:
+      sau > 0
+        ? `Camera đang thấy khoảng ${sau} sâu bọ (class sau). Nên ra ngoài kiểm tra mắt thường.`
+        : 'Camera chưa thấy sâu bọ (class sau) trên khung hình gần nhất.',
+  };
+}
+
 async function fetchLeafAlerts(limit) {
   const n = Math.max(1, Math.min(Number(limit) || 5, 20));
   const url = `${LEAF_AI_URL}/api/leaf/alerts?limit=${n}`;
@@ -462,6 +522,9 @@ async function fetchLeafAlerts(limit) {
       time: it.ts || it.created_at || it.time,
     }));
     return {
+      loai: 'benh_la_leaf_ai',
+      ghi_chu_phan_biet:
+        'Leaf AI phân loại bệnh lá (dom_la_goc / gi_sat_la / khoe_manh), KHÔNG đếm sâu bọ class sau từ bestsau/ncnn.',
       nguon: url,
       enabled: data.enabled,
       threshold: data.threshold,
@@ -482,7 +545,7 @@ async function fetchLeafAlerts(limit) {
   }
 }
 
-function handleTool(name, args) {
+async function handleTool(name, args) {
   if (name === 'set_control_mode') {
     const mode = String(args.mode || '').toUpperCase() === 'AUTO' ? 'AUTO' : 'MANUAL';
     const target = args.target || 'greenhouse';
@@ -678,6 +741,9 @@ function handleTool(name, args) {
         bom: cache.pump,
         quat: cache.fan1,
         cam_online: cache.camOnline,
+        so_sau_bo: cache.pest ? Number(cache.pest.sau ?? cache.pest.count_sau ?? 0) : null,
+        pest_source: cache.pest?.source || null,
+        pest_age_sec: pestAgeSec(),
         bom_8266: cache.soil8266.pump,
         mode_8266: cache.soil8266.mode,
         rule: cache.rules,
@@ -701,8 +767,18 @@ function handleTool(name, args) {
     return `Đã gửi SNAP tới cmnd/${CAM_DEV}/SNAP. Ảnh đi qua MQTT tele/${CAM_DEV}/frame (app/AI).`;
   }
 
+  if (name === 'read_pest_count') {
+    return readPestCountPayload();
+  }
+
   if (name === 'read_pest_alerts') {
-    return fetchLeafAlerts(args.limit);
+    const leaf = await fetchLeafAlerts(args.limit);
+    return {
+      dem_sau_bo_camera: readPestCountPayload(),
+      benh_la_leaf_ai: leaf,
+      huong_dan:
+        'Hỏi “có bao nhiêu sâu” → dùng số ở dem_sau_bo_camera.so_sau_bo (class sau). Bệnh lá Leaf AI là nguồn khác.',
+    };
   }
 
   return 'Tool không tồn tại.';
@@ -834,9 +910,17 @@ function startHealthServer() {
             light: cache.light,
             fan1: cache.fan1,
             soil8266: cache.soil8266,
+            pestSau: cache.pest ? Number(cache.pest.sau ?? 0) : null,
+            pestSource: cache.pest?.source || null,
+            pestAgeSec: pestAgeSec(),
           },
         }),
       );
+      return;
+    }
+    if (req.url === '/pest' || req.url?.startsWith('/pest?')) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(readPestCountPayload(), null, 2));
       return;
     }
     res.writeHead(404);

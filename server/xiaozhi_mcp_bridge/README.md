@@ -46,9 +46,14 @@ npm start
 | `read_temperature` | Nhiệt độ °C |
 | `read_humidity` | Ẩm KK + đất |
 | `read_co2` | CO2 ppm / raw |
-| `read_pest_alerts` | Leaf AI `/api/leaf/alerts` |
+| `read_pest_count` | Đếm sâu bọ class `sau` từ `tele/{chip}_pest/status` |
+| `read_pest_alerts` | Pest count MQTT + bệnh lá Leaf AI `:3090` |
 | `cam_stream` | ON/OFF stream cam |
 | `cam_snap` | Chụp khung MQTT |
+
+Debug pest: http://127.0.0.1:8791/pest
+
+Pest publisher: `../pest_mqtt_counter/` hoặc app mobile ncnn.
 
 ## MQTT map (CHIP_ID=123)
 
