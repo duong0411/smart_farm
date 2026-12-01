@@ -10,7 +10,7 @@
  *
  * Topics:
  *   tele/{id}_cam/frame   binary SFC1|w|h|iv[16]|ciphertext
- *   tele/{id}_cam/status  online|offline
+ *   tele/{id}_cam/status  online|offline (retained)
  *   cmnd/{id}_cam/STREAM  ON|OFF
  *   cmnd/{id}_cam/SNAP
  *
@@ -26,6 +26,8 @@
 #include <esp_camera.h>
 #include <esp_random.h>
 #include "mbedtls/aes.h"
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
 
 #define CAMERA_MODEL_AI_THINKER
 #include "camera_pins.h"
@@ -43,7 +45,9 @@ static const char *DEFAULT_CHIP = "123";
 static const uint32_t FRAME_MS_DEFAULT = 5000;
 static const uint32_t FRAME_MS_MIN = 500;
 static const uint32_t WIFI_LOST_REBOOT_MS = 25000;
-static const uint32_t MQTT_RETRY_MS = 8000;
+static const uint32_t MQTT_RETRY_MS = 5000;
+static const uint32_t CAM_RETRY_MS = 30000;
+static const uint32_t STATUS_REFRESH_MS = 30000;
 
 static const uint8_t MAGIC[4] = {'S', 'F', 'C', '1'};
 static const size_t HDR_LEN = 4 + 2 + 2 + 16;
@@ -53,6 +57,8 @@ uint8_t aesKey[16];
 uint32_t frameIntervalMs = FRAME_MS_DEFAULT;
 bool streamOn = false;  // no continuous MQTT stream by default
 bool cameraReady = false;
+bool cameraEverInited = false;
+bool mqttStarted = false;
 bool snapOnce = false;
 
 Preferences prefs;
@@ -62,6 +68,8 @@ MqttClient4k mqttClient;
 
 unsigned long lastFrame = 0;
 unsigned long lastMqttTry = 0;
+unsigned long lastCamTry = 0;
+unsigned long lastStatusPub = 0;
 unsigned long wifiLostSince = 0;
 uint32_t frameCounter = 0;
 
@@ -70,6 +78,12 @@ String topicTele(const char *suffix) {
 }
 String topicCmnd(const char *suffix) {
   return String("cmnd/") + chipId + "_cam/" + suffix;
+}
+
+void pumpNet() {
+  if (!mqttStarted) return;
+  wsClient.loop();
+  mqttClient.update();
 }
 
 bool parseAesHex(const String &hexIn, uint8_t out[16]) {
@@ -124,8 +138,38 @@ bool aes128CbcEncrypt(const uint8_t *plain, size_t plainLen,
   return true;
 }
 
-bool initCamera() {
-  if (cameraReady) return true;
+void cameraSafeDeinit() {
+  if (cameraEverInited) {
+    esp_camera_deinit();
+    delay(400);  // let DMA/PSRAM settle before next init attempt
+  }
+  cameraReady = false;
+}
+
+void cameraHardPowerCycle() {
+  if (PWDN_GPIO_NUM < 0) return;
+  pinMode(PWDN_GPIO_NUM, OUTPUT);
+  digitalWrite(PWDN_GPIO_NUM, HIGH);
+  delay(120);
+  digitalWrite(PWDN_GPIO_NUM, LOW);
+  delay(120);
+}
+
+bool initCamera(bool force = false) {
+  if (cameraReady && !force) return true;
+
+  unsigned long now = millis();
+  if (!force && lastCamTry != 0 && (now - lastCamTry) < CAM_RETRY_MS) {
+    return false;
+  }
+  lastCamTry = now;
+
+  Serial.printf("Camera init… heap=%u psram=%u psramFound=%d\n",
+                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getPsramSize(),
+                psramFound() ? 1 : 0);
+
+  cameraSafeDeinit();
+  cameraHardPowerCycle();
 
   camera_config_t config;
   config.ledc_channel = LEDC_CHANNEL_0;
@@ -148,33 +192,52 @@ bool initCamera() {
   config.pin_reset = RESET_GPIO_NUM;
   config.xclk_freq_hz = 20000000;
   config.pixel_format = PIXFORMAT_JPEG;
-  config.frame_size = FRAMESIZE_QQVGA;
+  config.frame_size = FRAMESIZE_QQVGA;  // 160x120 — fits MQTT 4KB budget
   config.jpeg_quality = 28;
   config.fb_count = 2;
   config.fb_location = CAMERA_FB_IN_PSRAM;
   config.grab_mode = CAMERA_GRAB_LATEST;
 
   esp_err_t err = esp_camera_init(&config);
+  Serial.printf("cam init 2FB PSRAM -> 0x%x\n", (unsigned)err);
   if (err != ESP_OK) {
-    Serial.printf("Camera init 0x%x — retry 1FB\n", (unsigned)err);
     config.fb_count = 1;
     config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+    config.fb_location = CAMERA_FB_IN_DRAM;
+    config.xclk_freq_hz = 10000000;
+    config.jpeg_quality = 32;
     err = esp_camera_init(&config);
+    Serial.printf("cam init 1FB DRAM 10MHz -> 0x%x\n", (unsigned)err);
     if (err != ESP_OK) {
-      Serial.println("Camera FAIL");
+      Serial.println("Camera FAIL (will retry later)");
       return false;
     }
   }
+  cameraEverInited = true;
 
   sensor_t *s = esp_camera_sensor_get();
   if (s) {
     s->set_framesize(s, FRAMESIZE_QQVGA);
-    s->set_quality(s, 28);
+    s->set_quality(s, config.jpeg_quality);
     s->set_saturation(s, -1);
   }
 
-  camera_fb_t *probe = esp_camera_fb_get();
-  if (probe) esp_camera_fb_return(probe);
+  delay(200);
+  // Drain a couple of frames (blocking — only safe when MQTT not started yet,
+  // or when called rarely from backoff path with pumpNet).
+  for (int i = 0; i < 2; i++) {
+    if (mqttStarted) pumpNet();
+    camera_fb_t *probe = esp_camera_fb_get();
+    if (!probe) {
+      Serial.printf("probe null i=%d\n", i);
+      cameraSafeDeinit();
+      Serial.println("Camera FAIL (no frame)");
+      return false;
+    }
+    Serial.printf("probe jpg=%u %ux%u\n", probe->len, probe->width, probe->height);
+    esp_camera_fb_return(probe);
+    delay(30);
+  }
 
   cameraReady = true;
   Serial.println("Camera OK — snap/sparse frames only");
@@ -182,19 +245,25 @@ bool initCamera() {
 }
 
 camera_fb_t *grabLatest() {
-  if (!cameraReady && !initCamera()) return nullptr;
+  if (!cameraReady && !initCamera(false)) return nullptr;
   camera_fb_t *fb = esp_camera_fb_get();
-  if (!fb || fb->len < 200) {
+  if (!fb || fb->len < 200 || fb->format != PIXFORMAT_JPEG) {
     if (fb) esp_camera_fb_return(fb);
+    cameraReady = false;
     return nullptr;
   }
   return fb;
 }
 
-void mqttPublishStr(const String &topic, const String &payload) {
+void mqttPublishStr(const String &topic, const String &payload, bool retain = false) {
   if (!mqttClient.isConnected()) return;
-  mqttClient.publish(topic, payload, false, 0);
+  mqttClient.publish(topic, payload, retain, 0);
   wsClient.loop();
+}
+
+void publishCamOnline() {
+  mqttPublishStr(topicTele("status"), "online", true);
+  lastStatusPub = millis();
 }
 
 void handleMqttCommand(const String &topic, const String &payload) {
@@ -224,7 +293,7 @@ void reconnectMqtt() {
     return;
   }
   Serial.println("OK");
-  mqttPublishStr(topicTele("status"), "online");
+  publishCamOnline();
 
   auto sub = [](const String &t) {
     mqttClient.subscribe(t, [t](const char *p, unsigned int n) {
@@ -254,7 +323,8 @@ bool publishLiveFrame(camera_fb_t *fb) {
   size_t total = HDR_LEN + cipherLen;
   if (total > 3900) {
     free(cipher);
-    Serial.printf("frame too big jpg=%u\n", fb->len);
+    Serial.printf("frame too big jpg=%u — drop\n", fb->len);
+    cameraReady = false;
     return false;
   }
 
@@ -278,13 +348,17 @@ bool publishLiveFrame(camera_fb_t *fb) {
   wsClient.loop();
 
   frameCounter++;
-  Serial.printf("frame #%u jpg=%u cipher=%u\n", frameCounter, fb->len, (unsigned)cipherLen);
+  Serial.printf("frame #%u jpg=%u cipher=%u total=%u\n",
+                frameCounter, fb->len, (unsigned)cipherLen, (unsigned)total);
   return ok;
 }
 
 bool streamOnce() {
   camera_fb_t *fb = grabLatest();
-  if (!fb) return false;
+  if (!fb) {
+    Serial.println("SNAP: no frame");
+    return false;
+  }
   bool ok = publishLiveFrame(fb);
   esp_camera_fb_return(fb);
   return ok;
@@ -360,30 +434,42 @@ bool startWifiPortal() {
 }
 
 void setup() {
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n=== ESP32-CAM snap/sparse MQTT (no continuous stream) ===");
+  Serial.println("\n=== ESP32-CAM snap/sparse MQTT (stable cam + retained online) ===");
+  Serial.printf("boot heap=%u psram=%u psramFound=%d\n",
+                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getPsramSize(),
+                psramFound() ? 1 : 0);
+
+  // Camera first (before WiFi RF) — matching known-good AI-Thinker order.
+  initCamera(true);
 
   if (!startWifiPortal()) {
     delay(1500);
     ESP.restart();
   }
   WiFi.setSleep(false);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
   Serial.print("IP: ");
   Serial.println(WiFi.localIP());
 
   wsClient.beginSSL(MQTT_HOST, MQTT_PORT, MQTT_PATH);
   wsClient.setExtraHeaders("Sec-WebSocket-Protocol: mqtt");
   mqttClient.begin(wsClient);
-
+  mqttStarted = true;
   reconnectMqtt();
-  initCamera();
+
+  // If early probe failed, retry once after WiFi/MQTT are up.
+  if (!cameraReady) {
+    initCamera(true);
+  }
   lastFrame = 0;
 }
 
 void loop() {
-  wsClient.loop();
-  mqttClient.update();
+  pumpNet();
 
   if (WiFi.status() == WL_CONNECTED) {
     wifiLostSince = 0;
@@ -393,12 +479,19 @@ void loop() {
         reconnectMqtt();
       }
     } else {
+      if (millis() - lastStatusPub >= STATUS_REFRESH_MS) {
+        publishCamOnline();
+      }
       bool due = streamOn && (millis() - lastFrame >= frameIntervalMs);
       if (snapOnce || due) {
         snapOnce = false;
         lastFrame = millis();
         streamOnce();
       }
+    }
+
+    if (!cameraReady && (millis() - lastCamTry >= CAM_RETRY_MS)) {
+      initCamera(false);
     }
   } else {
     if (wifiLostSince == 0) wifiLostSince = millis();

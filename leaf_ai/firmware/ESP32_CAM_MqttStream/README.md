@@ -29,10 +29,14 @@ ciphertext  AES-128-CBC PKCS7(JPEG)
 
 ## Nén / tốc độ
 
-- QQVGA 160×120, `jpeg_quality = 28` (~1–3 KB JPEG)
+- QQVGA 160×120, `jpeg_quality ≈ 28–32` (~1–3 KB JPEG, fits MQTT 4KB)
+- Dual PSRAM framebuffers when available (avoids `cam_hal: FB-OVF`)
 - Interval sparse mặc định **5000 ms** (chỉ khi STREAM ON)
 - 1 MQTT message / frame (không chia chunk)
+- `tele/{chip}_cam/status` **retained** `online` / LWT `offline`
 
-## Flash
+## Flash / power
 
 Board **AI Thinker ESP32-CAM** · WiFiManager, WebSockets, MQTTPubSubClient
+
+Power the board from a **stable 5V** supply on the 5V pin (not FTDI alone). Weak USB/FTDI power commonly shows as `sccb-ng` / `Camera probe failed` even when WiFi+MQTT are fine. Reseat the OV2640 ribbon if SCCB keeps failing.
