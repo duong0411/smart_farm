@@ -37,3 +37,10 @@ leaf_ai/server/data/
 leaf_ai/pipeline/models/ibeans*/
 leaf_ai/pipeline/models/leaf_float.keras
 **/__pycache__/
+
+# Pest export scratch + raw ONNX (ship ncnn assets under mobile/assets/models)
+tools/_pest_export/
+bestsau.onnx
+mobile/native/pest_ncnn/ios/ncnn.framework/
+mobile/native/pest_ncnn/ios/openmp.framework/
+mobile/native/pest_ncnn/ios/ncnn-ios.zip
