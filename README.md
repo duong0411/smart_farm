@@ -40,16 +40,25 @@ docker compose up -d --build
 - Ngưỡng cảnh báo: `GET/POST /api/leaf/settings` (`alert_threshold`)
 - Lịch sử + ảnh viz: `GET /api/leaf/detections`, `/api/leaf/alerts`
 
-### App mobile
+### App mobile — nhận diện sâu bọ on-device (ncnn)
 
-Tab **Camera**: stream JPEG từ ESP32-CAM qua MQTT (AES decrypt → hiển thị).
+Tab **Camera & Sâu bọ**:
 
-Tab **Sâu bệnh**:
+- Stream JPEG MQTT từ ESP32-CAM (`tele/{chip}_cam/frame`, AES)
+- Infer YOLOv8 **trên máy** (plugin `pest_ncnn`) → khung + nhãn tiếng Việt
+- 5 lớp: Cảm biến nhiệt độ, Cây, Hoa, Ống vòi, **Sâu bọ**
 
-- Cảnh báo khi phát hiện bệnh ≥ ngưỡng
-- Ảnh visualize (banner + khung đỏ nếu alert)
-- Lịch sử detection
-- Set ngưỡng cảnh báo (icon tune)
+**Nguồn model (máy DESKTOP-ADN7I0K):** `D:\duongpv\smart_farm\bestsau.onnx`  
+(Ultralytics 8.4.216, dataset `nhandiensau-1`, input `1×3×640×640`, output `1×9×8400`)
+
+Xuất lại ncnn:
+
+```bash
+python tools/export_pest_ncnn.py
+# → mobile/assets/models/pest.{param,bin,labels.json}
+```
+
+Chip cam firmware mặc định: `123` (`leaf_ai/firmware/ESP32_CAM_MqttStream`).
 
 ### Firmware camera
 
@@ -63,9 +72,9 @@ Tab **Sâu bệnh**:
 ### Tính năng
 
 - Đăng ký / đăng nhập / quên mật khẩu (lưu local)
-- Nhập **Chip ID** → MQTT
+- Nhập **Chip ID** → MQTT (cam dùng `{chip}_cam`)
 - Cảm biến + điều khiển bơm / đèn / quạt / AUTO·MANUAL
-- **Sâu bệnh**: cảnh báo, ảnh, ngưỡng
+- **Camera + sâu bọ** on-device ncnn (overlay realtime)
 
 ### Chạy local
 
@@ -73,8 +82,10 @@ Tab **Sâu bệnh**:
 cd mobile
 flutter pub get
 flutter run
+# Android release APK:
+flutter build apk --release --split-per-abi
 ```
 
 ## GitHub Actions — APK & IPA Release
 
-Tag `v1.0.0` hoặc Actions → *Build & Release* → *Run workflow*.
+Tag `v1.3.0` hoặc Actions → *Build & Release* → *Run workflow* (version `1.3.0`).

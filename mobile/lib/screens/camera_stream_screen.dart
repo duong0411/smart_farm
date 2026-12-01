@@ -1,26 +1,108 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../pest_ncnn/jpeg_to_rgba.dart';
+import '../pest_ncnn/pest_ncnn_ffi.dart';
 import '../services/cam_crypto.dart';
 import '../services/cam_stream_service.dart';
 import '../services/mqtt_service.dart';
 import '../theme/app_theme.dart';
 
-class CameraStreamScreen extends StatelessWidget {
+class CameraStreamScreen extends StatefulWidget {
   const CameraStreamScreen({super.key});
+
+  @override
+  State<CameraStreamScreen> createState() => _CameraStreamScreenState();
+}
+
+class _CameraStreamScreenState extends State<CameraStreamScreen> {
+  List<PestDetection> _dets = const [];
+  String? _aiError;
+  bool _aiReady = false;
+  bool _busy = false;
+  bool _detectOn = true;
+  int _lastInferFrame = -1;
+  Timer? _timer;
+
+  static const _palette = <Color>[
+    Color(0xFFE8A838), // cảm biến
+    Color(0xFF3D8B6E), // cây
+    Color(0xFFD46A8C), // hoa
+    Color(0xFF4A90D9), // ống vòi
+    Color(0xFFC44536), // sâu bọ
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _bootstrapAi();
+    _timer = Timer.periodic(const Duration(milliseconds: 700), (_) {
+      _maybeInfer();
+    });
+  }
+
+  Future<void> _bootstrapAi() async {
+    try {
+      await PestNcnn.instance.ensureLoaded();
+      if (mounted) setState(() => _aiReady = true);
+    } catch (e) {
+      if (mounted) setState(() => _aiError = e.toString());
+    }
+  }
+
+  Future<void> _maybeInfer() async {
+    if (!_detectOn || !_aiReady || _busy) return;
+    final cam = context.read<CamStreamService>();
+    if (!cam.hasFrame) return;
+    if (cam.framesReceived == _lastInferFrame) return;
+    _lastInferFrame = cam.framesReceived;
+    _busy = true;
+    try {
+      final jpeg = cam.jpeg!;
+      final converted = jpegToRgba(jpeg);
+      if (converted == null) {
+        setState(() => _aiError = 'Không giải mã JPEG');
+        return;
+      }
+      final dets = PestNcnn.instance.detect(
+        converted.rgba,
+        converted.width,
+        converted.height,
+      );
+      if (!mounted) return;
+      setState(() {
+        _dets = dets ?? const [];
+        _aiError = dets == null ? PestNcnn.instance.lastError : null;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _aiError = e.toString());
+    } finally {
+      _busy = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final mqtt = context.watch<MqttService>();
     final cam = context.watch<CamStreamService>();
     final timeFmt = DateFormat('HH:mm:ss');
+    final pestCount = _dets.where((d) => d.label == 'sau').length;
 
     return Scaffold(
       backgroundColor: AppColors.cream,
       appBar: AppBar(
-        title: const Text('Camera'),
+        title: const Text('Camera & Sâu bọ'),
         actions: [
           IconButton(
             tooltip: 'Cấu hình AES',
@@ -37,11 +119,17 @@ class CameraStreamScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
-          _StatusRow(
-            mqttOk: mqtt.isConnected,
-            camOk: cam.camOnline,
-            streaming: cam.streamOn,
-            assembling: cam.assembling,
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _chip(mqtt.isConnected ? 'MQTT OK' : 'MQTT mất', mqtt.isConnected),
+              _chip(cam.camOnline ? 'CAM online' : 'CAM offline', cam.camOnline),
+              _chip(cam.streamOn ? 'Stream ON' : 'Stream OFF', cam.streamOn),
+              _chip(_aiReady ? 'AI sẵn sàng' : 'AI…', _aiReady),
+              if (pestCount > 0)
+                _chip('Sâu bọ: $pestCount', false),
+            ],
           ),
           const SizedBox(height: 12),
           SwitchListTile.adaptive(
@@ -57,6 +145,22 @@ class CameraStreamScreen extends StatelessWidget {
             activeTrackColor: AppColors.mint,
             onChanged: mqtt.isConnected ? cam.setStream : null,
           ),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Nhận diện sâu bọ (on-device)'),
+            subtitle: const Text(
+              'YOLOv8 ncnn · khung + nhãn tiếng Việt',
+              style: TextStyle(fontSize: 12, color: AppColors.muted),
+            ),
+            value: _detectOn,
+            activeTrackColor: AppColors.mint,
+            onChanged: _aiReady
+                ? (v) => setState(() {
+                      _detectOn = v;
+                      if (!v) _dets = const [];
+                    })
+                : null,
+          ),
           const SizedBox(height: 8),
           AspectRatio(
             aspectRatio: cam.width > 0 && cam.height > 0
@@ -70,18 +174,32 @@ class CameraStreamScreen extends StatelessWidget {
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(16),
                 child: cam.hasFrame
-                    ? Image.memory(
-                        cam.jpeg!,
-                        fit: BoxFit.contain,
-                        gaplessPlayback: true,
-                        filterQuality: FilterQuality.medium,
+                    ? Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Image.memory(
+                            cam.jpeg!,
+                            fit: BoxFit.contain,
+                            gaplessPlayback: true,
+                            filterQuality: FilterQuality.medium,
+                          ),
+                          if (_detectOn && _dets.isNotEmpty)
+                            CustomPaint(
+                              painter: _DetPainter(
+                                dets: _dets,
+                                imageW: cam.width.toDouble(),
+                                imageH: cam.height.toDouble(),
+                                palette: _palette,
+                              ),
+                            ),
+                        ],
                       )
                     : Center(
                         child: Padding(
                           padding: const EdgeInsets.all(24),
                           child: Text(
                             mqtt.isConnected
-                                ? 'Chờ stream từ ESP32-CAM\n(Chip ID trùng firmware)'
+                                ? 'Chờ stream từ ESP32-CAM\n(Chip ID trùng firmware, mặc định 123)'
                                 : 'Chưa kết nối MQTT',
                             textAlign: TextAlign.center,
                             style: const TextStyle(
@@ -100,16 +218,51 @@ class CameraStreamScreen extends StatelessWidget {
               cam.error!,
               style: const TextStyle(color: AppColors.alert, fontSize: 13),
             ),
+          if (_aiError != null)
+            Text(
+              _aiError!,
+              style: const TextStyle(color: AppColors.alert, fontSize: 13),
+            ),
           if (cam.hasFrame)
             Text(
               '${cam.width}×${cam.height} · frame #${cam.framesReceived}'
-              '${cam.lastFrameAt != null ? ' · ${timeFmt.format(cam.lastFrameAt!)}' : ''}',
+              '${cam.lastFrameAt != null ? ' · ${timeFmt.format(cam.lastFrameAt!)}' : ''}'
+              '${_dets.isNotEmpty ? ' · ${_dets.length} đối tượng' : ''}',
               style: const TextStyle(color: AppColors.muted, fontSize: 13),
             ),
+          if (_dets.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            ..._dets.take(8).map((d) {
+              final color = _palette[d.classIndex % _palette.length];
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color: color,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${d.viLabel} · ${(d.score * 100).toStringAsFixed(0)}%',
+                        style: const TextStyle(fontSize: 14),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
           const SizedBox(height: 16),
           Text(
             'Firmware SoftAP ESP32-CAM-MQTT · broker mqtt.duynguyen.io.vn\n'
-            'AES mặc định: SmartFarmCamKey!',
+            'AES mặc định: SmartFarmCamKey! · Chip cam mặc định: 123\n'
+            'Model: bestsau.onnx → ncnn (5 lớp: cảm biến, cây, hoa, ống vòi, sâu)',
             style: TextStyle(
               color: AppColors.muted.withValues(alpha: 0.9),
               fontSize: 12,
@@ -121,7 +274,26 @@ class CameraStreamScreen extends StatelessWidget {
     );
   }
 
-  Future<void> _showAesDialog(BuildContext context, CamStreamService cam) async {
+  Widget _chip(String label, bool ok) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: ok ? const Color(0xFFE2F3E8) : const Color(0xFFF3E4E2),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: ok ? AppColors.leaf : AppColors.alert,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showAesDialog(
+      BuildContext context, CamStreamService cam) async {
     final ctrl = TextEditingController(text: cam.aesKeyHex);
     final ok = await showDialog<bool>(
       context: context,
@@ -162,48 +334,67 @@ class CameraStreamScreen extends StatelessWidget {
   }
 }
 
-class _StatusRow extends StatelessWidget {
-  const _StatusRow({
-    required this.mqttOk,
-    required this.camOk,
-    required this.streaming,
-    required this.assembling,
+class _DetPainter extends CustomPainter {
+  _DetPainter({
+    required this.dets,
+    required this.imageW,
+    required this.imageH,
+    required this.palette,
   });
 
-  final bool mqttOk;
-  final bool camOk;
-  final bool streaming;
-  final bool assembling;
+  final List<PestDetection> dets;
+  final double imageW;
+  final double imageH;
+  final List<Color> palette;
 
   @override
-  Widget build(BuildContext context) {
-    Widget chip(String label, bool ok) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: ok ? const Color(0xFFE2F3E8) : const Color(0xFFF3E4E2),
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: ok ? AppColors.leaf : AppColors.alert,
-          ),
+  void paint(Canvas canvas, Size size) {
+    if (imageW <= 0 || imageH <= 0) return;
+    final fitted = applyBoxFit(BoxFit.contain, Size(imageW, imageH), size);
+    final dest = Alignment.center.inscribe(fitted.destination, Offset.zero & size);
+    final sx = dest.width / imageW;
+    final sy = dest.height / imageH;
+
+    final textPainter = TextPainter(textDirection: ui.TextDirection.ltr);
+
+    for (final d in dets) {
+      final color = palette[d.classIndex % palette.length];
+      final rect = Rect.fromLTRB(
+        dest.left + d.x1 * sx,
+        dest.top + d.y1 * sy,
+        dest.left + d.x2 * sx,
+        dest.top + d.y2 * sy,
+      );
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = d.label == 'sau' ? 3 : 2
+        ..color = color;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(4)),
+        paint,
+      );
+
+      final label =
+          '${d.viLabel} ${(d.score * 100).toStringAsFixed(0)}%';
+      textPainter.text = TextSpan(
+        text: label,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          backgroundColor: color.withValues(alpha: 0.85),
         ),
       );
+      textPainter.layout(maxWidth: dest.width);
+      final ty = (rect.top - textPainter.height - 2).clamp(dest.top, dest.bottom);
+      textPainter.paint(canvas, Offset(rect.left, ty));
     }
+  }
 
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        chip(mqttOk ? 'MQTT OK' : 'MQTT mất', mqttOk),
-        chip(camOk ? 'CAM online' : 'CAM offline', camOk),
-        chip(streaming ? 'Stream ON' : 'Stream OFF', streaming),
-        if (assembling) chip('Ráp frame…', true),
-      ],
-    );
+  @override
+  bool shouldRepaint(covariant _DetPainter oldDelegate) {
+    return oldDelegate.dets != dets ||
+        oldDelegate.imageW != imageW ||
+        oldDelegate.imageH != imageH;
   }
 }
