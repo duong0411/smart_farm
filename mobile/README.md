@@ -1,6 +1,6 @@
 # Smart Farm mobile
 
-Flutter app: MQTT nhà kính + **camera ESP32 MQTT stream** + **nhận diện sâu bọ on-device (ncnn)**.
+Flutter app: MQTT nhà kính + **snap/sparse ESP32-CAM** + **nhận diện sâu bọ on-device (ncnn)**.
 
 ## Model
 
@@ -9,15 +9,15 @@ Flutter app: MQTT nhà kính + **camera ESP32 MQTT stream** + **nhận diện s�
 | Source ONNX | `D:\duongpv\smart_farm\bestsau.onnx` |
 | ncnn assets | `assets/models/pest.param`, `pest.bin`, `pest_labels.json` |
 | Classes | cam_bien_nhiet_do, cay, hoa, ong_voi, sau |
-| UI VI | Cảm biến nhiệt độ, Cây, Hoa, Ống vòi, Sâu bọ |
+| UI | Chỉ hiện frame có class `sau` (Sâu bọ) + ngưỡng conf |
 | Input | 640×640 letterbox, /255 |
 | Native | `native/pest_ncnn` (C API `pest_ncnn_*`) |
 
-Re-export:
+## Camera UX
 
-```bash
-python ../tools/export_pest_ncnn.py
-```
+- Không live stream liên tục; app gửi `SNAP` thưa (~4s) khi bật nhận diện
+- Không danh sách lịch sử kết quả
+- Slider ngưỡng tin cậy (persist `sf_pest_conf`)
 
 ## MQTT camera
 
@@ -32,6 +32,3 @@ python ../tools/export_pest_ncnn.py
 flutter pub get
 flutter run
 ```
-
-Native Android links via CMake (`android/app/build.gradle.kts` → `native/pest_ncnn`).  
-iOS: CocoaPods `pod 'pest_ncnn'` in `ios/Podfile`.

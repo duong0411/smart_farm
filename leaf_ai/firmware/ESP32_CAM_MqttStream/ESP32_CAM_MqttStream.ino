@@ -1,10 +1,14 @@
 /**
- * ESP32-CAM — Continuous MQTT JPEG stream (AES-128-CBC binary)
+ * ESP32-CAM — Snap / sparse MQTT JPEG (AES-128-CBC binary)
  *
  * SoftAP: ESP32-CAM-MQTT
  * Broker: wss://mqtt.duynguyen.io.vn:443/mqtt
  *
- * Stream liên tục (camera luôn bật), 1 message / frame:
+ * Mặc định KHÔNG stream liên tục. Chỉ đẩy frame khi:
+ *   - cmnd/{id}_cam/SNAP  (chụp 1 frame on-demand)
+ *   - STREAM ON + interval thưa (mặc định 5s) cho pest detect
+ *
+ * Topics:
  *   tele/{id}_cam/frame   binary SFC1|w|h|iv[16]|ciphertext
  *   tele/{id}_cam/status  online|offline
  *   cmnd/{id}_cam/STREAM  ON|OFF
@@ -26,7 +30,6 @@
 #define CAMERA_MODEL_AI_THINKER
 #include "camera_pins.h"
 
-// ~4 KB đủ JPEG QQVGA đã nén + header SFC1; để dành RAM cho camera DMA
 using MqttClient4k = arduino::mqtt::PubSubClient<4096>;
 
 static const char *AP_NAME = "ESP32-CAM-MQTT";
@@ -37,20 +40,18 @@ static const char *MQTT_PATH = "/mqtt";
 static const char *DEFAULT_AES_HEX = "536d6172744661726d43616d4b657921";  // SmartFarmCamKey!
 static const char *DEFAULT_CHIP = "123";
 
-// Stream liên tục ~4 fps (có thể chỉnh portal)
-static const uint32_t FRAME_MS_DEFAULT = 250;
-static const uint32_t FRAME_MS_MIN = 100;
+static const uint32_t FRAME_MS_DEFAULT = 5000;
+static const uint32_t FRAME_MS_MIN = 500;
 static const uint32_t WIFI_LOST_REBOOT_MS = 25000;
 static const uint32_t MQTT_RETRY_MS = 8000;
 
-// Packet: S F C 1 | w u16le | h u16le | iv[16] | cipher
 static const uint8_t MAGIC[4] = {'S', 'F', 'C', '1'};
 static const size_t HDR_LEN = 4 + 2 + 2 + 16;
 
 String chipId = DEFAULT_CHIP;
 uint8_t aesKey[16];
 uint32_t frameIntervalMs = FRAME_MS_DEFAULT;
-bool streamOn = true;
+bool streamOn = false;  // no continuous MQTT stream by default
 bool cameraReady = false;
 bool snapOnce = false;
 
@@ -147,7 +148,7 @@ bool initCamera() {
   config.pin_reset = RESET_GPIO_NUM;
   config.xclk_freq_hz = 20000000;
   config.pixel_format = PIXFORMAT_JPEG;
-  config.frame_size = FRAMESIZE_QQVGA;  // 160x120 — nén JPEG nhỏ, stream mượt
+  config.frame_size = FRAMESIZE_QQVGA;
   config.jpeg_quality = 28;
   config.fb_count = 2;
   config.fb_location = CAMERA_FB_IN_PSRAM;
@@ -172,12 +173,11 @@ bool initCamera() {
     s->set_saturation(s, -1);
   }
 
-  // Drain 1 frame
   camera_fb_t *probe = esp_camera_fb_get();
   if (probe) esp_camera_fb_return(probe);
 
   cameraReady = true;
-  Serial.println("Camera OK — continuous JPEG stream");
+  Serial.println("Camera OK — snap/sparse frames only");
   return true;
 }
 
@@ -203,7 +203,7 @@ void handleMqttCommand(const String &topic, const String &payload) {
   p.toUpperCase();
   if (topic.endsWith("/STREAM")) {
     streamOn = (p == "ON" || p == "1" || p == "TRUE");
-    Serial.println(streamOn ? "Stream ON" : "Stream OFF");
+    Serial.println(streamOn ? "Sparse stream ON" : "Stream OFF (snap-only)");
   } else if (topic.endsWith("/SNAP")) {
     snapOnce = true;
   }
@@ -252,7 +252,7 @@ bool publishLiveFrame(camera_fb_t *fb) {
   }
 
   size_t total = HDR_LEN + cipherLen;
-  if (total > 3900) {  // dưới buffer MQTT 4k
+  if (total > 3900) {
     free(cipher);
     Serial.printf("frame too big jpg=%u\n", fb->len);
     return false;
@@ -278,9 +278,7 @@ bool publishLiveFrame(camera_fb_t *fb) {
   wsClient.loop();
 
   frameCounter++;
-  if ((frameCounter % 20) == 1) {
-    Serial.printf("live #%u jpg=%u cipher=%u\n", frameCounter, fb->len, (unsigned)cipherLen);
-  }
+  Serial.printf("frame #%u jpg=%u cipher=%u\n", frameCounter, fb->len, (unsigned)cipherLen);
   return ok;
 }
 
@@ -299,14 +297,12 @@ void loadPrefs() {
   String aesHex = prefs.getString("aes", DEFAULT_AES_HEX);
   prefs.end();
   if (chipId.length() < 1) chipId = DEFAULT_CHIP;
-  // Migrate prefs cũ (chụp từng frame 1.5–15s) → stream liên tục
-  if (frameIntervalMs > 500) {
+  if (frameIntervalMs < FRAME_MS_MIN) {
     frameIntervalMs = FRAME_MS_DEFAULT;
     prefs.begin("cammqtt", false);
     prefs.putUInt("interval", frameIntervalMs);
     prefs.end();
   }
-  if (frameIntervalMs < FRAME_MS_MIN) frameIntervalMs = FRAME_MS_MIN;
   if (frameIntervalMs > 60000) frameIntervalMs = 60000;
   if (!parseAesHex(aesHex, aesKey)) parseAesHex(DEFAULT_AES_HEX, aesKey);
 }
@@ -327,7 +323,7 @@ bool startWifiPortal() {
 
   WiFiManagerParameter p_chip("chip", "Chip ID (vd 123)", chipBuf, 24);
   WiFiManagerParameter p_aes("aes", "AES-128 key hex 32", aesBuf, 36);
-  WiFiManagerParameter p_int("interval", "Stream interval ms (100+)", intBuf, 10);
+  WiFiManagerParameter p_int("interval", "Sparse interval ms (STREAM ON)", intBuf, 10);
 
   wm.addParameter(&p_chip);
   wm.addParameter(&p_aes);
@@ -359,14 +355,14 @@ bool startWifiPortal() {
   prefs.end();
 
   Serial.println("Chip: " + chipId);
-  Serial.printf("Stream interval: %u ms\n", (unsigned)frameIntervalMs);
+  Serial.printf("Sparse interval: %u ms (default stream OFF)\n", (unsigned)frameIntervalMs);
   return ok;
 }
 
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n=== ESP32-CAM continuous MQTT stream ===");
+  Serial.println("\n=== ESP32-CAM snap/sparse MQTT (no continuous stream) ===");
 
   if (!startWifiPortal()) {
     delay(1500);
@@ -381,7 +377,7 @@ void setup() {
   mqttClient.begin(wsClient);
 
   reconnectMqtt();
-  initCamera();  // giữ camera bật suốt stream
+  initCamera();
   lastFrame = 0;
 }
 

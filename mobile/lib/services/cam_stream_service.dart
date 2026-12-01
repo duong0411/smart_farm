@@ -1,12 +1,11 @@
-import 'dart:typed_data';
-
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cam_crypto.dart';
 import 'mqtt_service.dart';
 
-/// Continuous stream: tele/{chip}_cam/frame (binary SFC1) → AES → JPEG
+/// Snap / sparse frames: tele/{chip}_cam/frame (binary SFC1) → AES → JPEG.
+/// Continuous stream is OFF by default; app requests SNAP for pest detect.
 class CamStreamService extends ChangeNotifier {
   static const _aesKeyPref = 'sf_cam_aes_hex';
 
@@ -16,7 +15,7 @@ class CamStreamService extends ChangeNotifier {
   int _width = 0;
   int _height = 0;
   bool _camOnline = false;
-  bool _streamOn = true;
+  bool _streamOn = false;
   String? _error;
   DateTime? _lastFrameAt;
   int _framesReceived = 0;

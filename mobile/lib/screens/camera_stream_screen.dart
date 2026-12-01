@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../pest_ncnn/jpeg_to_rgba.dart';
 import '../pest_ncnn/pest_ncnn_ffi.dart';
@@ -13,6 +15,8 @@ import '../services/cam_stream_service.dart';
 import '../services/mqtt_service.dart';
 import '../theme/app_theme.dart';
 
+/// Sâu bọ tab: không live stream / không lịch sử.
+/// Chỉ giữ và hiển thị frame có phát hiện class `sau`.
 class CameraStreamScreen extends StatefulWidget {
   const CameraStreamScreen({super.key});
 
@@ -21,29 +25,46 @@ class CameraStreamScreen extends StatefulWidget {
 }
 
 class _CameraStreamScreenState extends State<CameraStreamScreen> {
-  List<PestDetection> _dets = const [];
+  static const _confPref = 'sf_pest_conf';
+  static const _snapInterval = Duration(seconds: 4);
+
+  List<PestDetection> _pestDets = const [];
+  Uint8List? _pestJpeg;
+  int _pestW = 0;
+  int _pestH = 0;
+  DateTime? _pestAt;
   String? _aiError;
   bool _aiReady = false;
   bool _busy = false;
   bool _detectOn = true;
+  double _conf = 0.35;
   int _lastInferFrame = -1;
+  DateTime? _lastSnapAt;
   Timer? _timer;
 
-  static const _palette = <Color>[
-    Color(0xFFE8A838), // cảm biến
-    Color(0xFF3D8B6E), // cây
-    Color(0xFFD46A8C), // hoa
-    Color(0xFF4A90D9), // ống vòi
-    Color(0xFFC44536), // sâu bọ
-  ];
+  static const _pestColor = Color(0xFFC44536);
 
   @override
   void initState() {
     super.initState();
+    _loadConf();
     _bootstrapAi();
-    _timer = Timer.periodic(const Duration(milliseconds: 700), (_) {
-      _maybeInfer();
+    _timer = Timer.periodic(const Duration(milliseconds: 600), (_) {
+      _tick();
     });
+  }
+
+  Future<void> _loadConf() async {
+    final prefs = await SharedPreferences.getInstance();
+    final v = prefs.getDouble(_confPref);
+    if (v != null && mounted) {
+      setState(() => _conf = v.clamp(0.05, 0.95));
+    }
+  }
+
+  Future<void> _saveConf(double v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_confPref, v);
   }
 
   Future<void> _bootstrapAi() async {
@@ -55,6 +76,25 @@ class _CameraStreamScreenState extends State<CameraStreamScreen> {
     }
   }
 
+  void _tick() {
+    if (!_detectOn || !_aiReady) return;
+    final mqtt = context.read<MqttService>();
+    final cam = context.read<CamStreamService>();
+    if (!mqtt.isConnected) return;
+
+    // Snap-on-demand / sparse: không bật STREAM liên tục
+    if (cam.streamOn) cam.setStream(false);
+    final now = DateTime.now();
+    final due = _lastSnapAt == null ||
+        now.difference(_lastSnapAt!) >= _snapInterval;
+    if (due && cam.camOnline) {
+      _lastSnapAt = now;
+      cam.snap();
+    }
+
+    _maybeInfer();
+  }
+
   Future<void> _maybeInfer() async {
     if (!_detectOn || !_aiReady || _busy) return;
     final cam = context.read<CamStreamService>();
@@ -63,7 +103,9 @@ class _CameraStreamScreenState extends State<CameraStreamScreen> {
     _lastInferFrame = cam.framesReceived;
     _busy = true;
     try {
-      final jpeg = cam.jpeg!;
+      final jpeg = Uint8List.fromList(cam.jpeg!);
+      final w = cam.width;
+      final h = cam.height;
       final converted = jpegToRgba(jpeg);
       if (converted == null) {
         setState(() => _aiError = 'Không giải mã JPEG');
@@ -73,11 +115,23 @@ class _CameraStreamScreenState extends State<CameraStreamScreen> {
         converted.rgba,
         converted.width,
         converted.height,
+        conf: _conf,
       );
       if (!mounted) return;
+      if (dets == null) {
+        setState(() => _aiError = PestNcnn.instance.lastError);
+        return;
+      }
+      final pests = dets.where((d) => d.label == 'sau').toList();
       setState(() {
-        _dets = dets ?? const [];
-        _aiError = dets == null ? PestNcnn.instance.lastError : null;
+        _aiError = null;
+        if (pests.isNotEmpty) {
+          _pestDets = pests;
+          _pestJpeg = jpeg;
+          _pestW = w;
+          _pestH = h;
+          _pestAt = DateTime.now();
+        }
       });
     } catch (e) {
       if (mounted) setState(() => _aiError = e.toString());
@@ -97,12 +151,12 @@ class _CameraStreamScreenState extends State<CameraStreamScreen> {
     final mqtt = context.watch<MqttService>();
     final cam = context.watch<CamStreamService>();
     final timeFmt = DateFormat('HH:mm:ss');
-    final pestCount = _dets.where((d) => d.label == 'sau').length;
+    final hasPest = _pestJpeg != null && _pestDets.isNotEmpty;
 
     return Scaffold(
       backgroundColor: AppColors.cream,
       appBar: AppBar(
-        title: const Text('Camera & Sâu bọ'),
+        title: const Text('Sâu bọ'),
         actions: [
           IconButton(
             tooltip: 'Cấu hình AES',
@@ -110,8 +164,13 @@ class _CameraStreamScreenState extends State<CameraStreamScreen> {
             icon: const Icon(Icons.vpn_key_outlined),
           ),
           IconButton(
-            tooltip: 'Chụp 1 frame',
-            onPressed: mqtt.isConnected ? cam.snap : null,
+            tooltip: 'Chụp / nhận diện ngay',
+            onPressed: mqtt.isConnected
+                ? () {
+                    _lastSnapAt = DateTime.now();
+                    cam.snap();
+                  }
+                : null,
             icon: const Icon(Icons.camera_alt_outlined),
           ),
         ],
@@ -125,46 +184,51 @@ class _CameraStreamScreenState extends State<CameraStreamScreen> {
             children: [
               _chip(mqtt.isConnected ? 'MQTT OK' : 'MQTT mất', mqtt.isConnected),
               _chip(cam.camOnline ? 'CAM online' : 'CAM offline', cam.camOnline),
-              _chip(cam.streamOn ? 'Stream ON' : 'Stream OFF', cam.streamOn),
               _chip(_aiReady ? 'AI sẵn sàng' : 'AI…', _aiReady),
-              if (pestCount > 0)
-                _chip('Sâu bọ: $pestCount', false),
+              if (hasPest) _chip('Sâu bọ: ${_pestDets.length}', false),
             ],
           ),
           const SizedBox(height: 12),
           SwitchListTile.adaptive(
             contentPadding: EdgeInsets.zero,
-            title: const Text('Stream liên tục'),
+            title: const Text('Nhận diện sâu bọ (on-device)'),
             subtitle: Text(
               mqtt.chipId.isEmpty
                   ? 'Chưa có Chip ID'
-                  : 'tele/${mqtt.chipId}_cam/frame · JPEG liên tục',
+                  : 'SNAP mỗi ${_snapInterval.inSeconds}s · tele/${mqtt.chipId}_cam/frame',
               style: const TextStyle(fontSize: 12, color: AppColors.muted),
-            ),
-            value: cam.streamOn,
-            activeTrackColor: AppColors.mint,
-            onChanged: mqtt.isConnected ? cam.setStream : null,
-          ),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Nhận diện sâu bọ (on-device)'),
-            subtitle: const Text(
-              'YOLOv8 ncnn · khung + nhãn tiếng Việt',
-              style: TextStyle(fontSize: 12, color: AppColors.muted),
             ),
             value: _detectOn,
             activeTrackColor: AppColors.mint,
             onChanged: _aiReady
                 ? (v) => setState(() {
                       _detectOn = v;
-                      if (!v) _dets = const [];
                     })
                 : null,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 4),
+          Text(
+            'Ngưỡng tin cậy: ${(_conf * 100).round()}%',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          Slider(
+            value: _conf,
+            min: 0.05,
+            max: 0.95,
+            divisions: 18,
+            label: '${(_conf * 100).round()}%',
+            activeColor: AppColors.leaf,
+            onChanged: (v) => setState(() => _conf = v),
+            onChangeEnd: _saveConf,
+          ),
+          const Text(
+            'Chỉ hiện frame có sâu bọ (bestsau → ncnn). Không live stream.',
+            style: TextStyle(fontSize: 12, color: AppColors.muted),
+          ),
+          const SizedBox(height: 12),
           AspectRatio(
-            aspectRatio: cam.width > 0 && cam.height > 0
-                ? cam.width / cam.height
+            aspectRatio: hasPest && _pestW > 0 && _pestH > 0
+                ? _pestW / _pestH
                 : 4 / 3,
             child: DecoratedBox(
               decoration: BoxDecoration(
@@ -173,25 +237,24 @@ class _CameraStreamScreenState extends State<CameraStreamScreen> {
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(16),
-                child: cam.hasFrame
+                child: hasPest
                     ? Stack(
                         fit: StackFit.expand,
                         children: [
                           Image.memory(
-                            cam.jpeg!,
+                            _pestJpeg!,
                             fit: BoxFit.contain,
                             gaplessPlayback: true,
                             filterQuality: FilterQuality.medium,
                           ),
-                          if (_detectOn && _dets.isNotEmpty)
-                            CustomPaint(
-                              painter: _DetPainter(
-                                dets: _dets,
-                                imageW: cam.width.toDouble(),
-                                imageH: cam.height.toDouble(),
-                                palette: _palette,
-                              ),
+                          CustomPaint(
+                            painter: _DetPainter(
+                              dets: _pestDets,
+                              imageW: _pestW.toDouble(),
+                              imageH: _pestH.toDouble(),
+                              color: _pestColor,
                             ),
+                          ),
                         ],
                       )
                     : Center(
@@ -199,7 +262,9 @@ class _CameraStreamScreenState extends State<CameraStreamScreen> {
                           padding: const EdgeInsets.all(24),
                           child: Text(
                             mqtt.isConnected
-                                ? 'Chờ stream từ ESP32-CAM\n(Chip ID trùng firmware, mặc định 123)'
+                                ? (_detectOn
+                                    ? 'Đang chờ frame có sâu bọ…\n(SNAP thưa · Chip mặc định 123)'
+                                    : 'Bật nhận diện để chụp và tìm sâu bọ')
                                 : 'Chưa kết nối MQTT',
                             textAlign: TextAlign.center,
                             style: const TextStyle(
@@ -223,46 +288,18 @@ class _CameraStreamScreenState extends State<CameraStreamScreen> {
               _aiError!,
               style: const TextStyle(color: AppColors.alert, fontSize: 13),
             ),
-          if (cam.hasFrame)
+          if (hasPest)
             Text(
-              '${cam.width}×${cam.height} · frame #${cam.framesReceived}'
-              '${cam.lastFrameAt != null ? ' · ${timeFmt.format(cam.lastFrameAt!)}' : ''}'
-              '${_dets.isNotEmpty ? ' · ${_dets.length} đối tượng' : ''}',
+              '${_pestW}×${_pestH} · ${_pestDets.length} sâu bọ'
+              '${_pestAt != null ? ' · ${timeFmt.format(_pestAt!)}' : ''}'
+              ' · conf ≥ ${(_conf * 100).round()}%',
               style: const TextStyle(color: AppColors.muted, fontSize: 13),
             ),
-          if (_dets.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            ..._dets.take(8).map((d) {
-              final color = _palette[d.classIndex % _palette.length];
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        color: color,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '${d.viLabel} · ${(d.score * 100).toStringAsFixed(0)}%',
-                        style: const TextStyle(fontSize: 14),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
-          ],
           const SizedBox(height: 16),
           Text(
             'Firmware SoftAP ESP32-CAM-MQTT · broker mqtt.duynguyen.io.vn\n'
             'AES mặc định: SmartFarmCamKey! · Chip cam mặc định: 123\n'
-            'Model: bestsau.onnx → ncnn (5 lớp: cảm biến, cây, hoa, ống vòi, sâu)',
+            'Model: bestsau.onnx → ncnn · chỉ class sâu bọ trên UI',
             style: TextStyle(
               color: AppColors.muted.withValues(alpha: 0.9),
               fontSize: 12,
@@ -339,13 +376,13 @@ class _DetPainter extends CustomPainter {
     required this.dets,
     required this.imageW,
     required this.imageH,
-    required this.palette,
+    required this.color,
   });
 
   final List<PestDetection> dets;
   final double imageW;
   final double imageH;
-  final List<Color> palette;
+  final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -356,26 +393,24 @@ class _DetPainter extends CustomPainter {
     final sy = dest.height / imageH;
 
     final textPainter = TextPainter(textDirection: ui.TextDirection.ltr);
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..color = color;
 
     for (final d in dets) {
-      final color = palette[d.classIndex % palette.length];
       final rect = Rect.fromLTRB(
         dest.left + d.x1 * sx,
         dest.top + d.y1 * sy,
         dest.left + d.x2 * sx,
         dest.top + d.y2 * sy,
       );
-      final paint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = d.label == 'sau' ? 3 : 2
-        ..color = color;
       canvas.drawRRect(
         RRect.fromRectAndRadius(rect, const Radius.circular(4)),
         paint,
       );
 
-      final label =
-          '${d.viLabel} ${(d.score * 100).toStringAsFixed(0)}%';
+      final label = '${d.viLabel} ${(d.score * 100).toStringAsFixed(0)}%';
       textPainter.text = TextSpan(
         text: label,
         style: TextStyle(
@@ -395,6 +430,7 @@ class _DetPainter extends CustomPainter {
   bool shouldRepaint(covariant _DetPainter oldDelegate) {
     return oldDelegate.dets != dets ||
         oldDelegate.imageW != imageW ||
-        oldDelegate.imageH != imageH;
+        oldDelegate.imageH != imageH ||
+        oldDelegate.color != color;
   }
 }
