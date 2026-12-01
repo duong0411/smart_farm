@@ -30,6 +30,8 @@ mobile/android/key.properties
 *.keystore
 .env
 .env.*
+!.env.example
+!server/**/.env.example
 
 # Leaf AI runtime
 leaf_ai/server/logs/

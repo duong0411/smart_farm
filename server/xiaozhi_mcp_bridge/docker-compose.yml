@@ -1,0 +1,17 @@
+services:
+  xiaozhi-mcp-smartfarm:
+    build: .
+    image: duong0411/xiaozhi-mcp-smartfarm:latest
+    container_name: xiaozhi-mcp-smartfarm
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - PORT=8791
+      # leaf-ai container trên cùng máy (host bridge)
+      - LEAF_AI_URL=${LEAF_AI_URL:-http://host.docker.internal:3090}
+    ports:
+      - "8791:8791"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Outbound WSS: api.xiaozhi.me + mqtt.duynguyen.io.vn

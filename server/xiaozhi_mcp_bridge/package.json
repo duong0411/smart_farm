@@ -1,0 +1,18 @@
+{
+  "name": "xiaozhi-mcp-smartfarm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Xiaozhi MCP endpoint → MQTT Smart Farm ESP32 (đèn, bơm, quạt, nhiệt/ẩm/CO2, sâu bệnh)",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "mqtt": "^5.10.3",
+    "ws": "^8.18.0"
+  }
+}

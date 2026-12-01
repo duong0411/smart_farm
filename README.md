@@ -10,15 +10,30 @@ Firmware ESP32 + app Flutter cho nhà kính thông minh: cảm biến, bơm / đ
 | `SmartFarm_ESP8266/` | Firmware ESP8266: WiFi portal, OLED 0.96, đất A0, relay D5 active-LOW |
 | `mobile/` | App Flutter (Android + iOS) |
 | `leaf_ai/` | Server AI sâu bệnh + firmware ESP32-CAM Capture |
+| `server/xiaozhi_mcp_bridge/` | Bridge Docker Xiaozhi MCP → MQTT Smart Farm (`CHIP_ID=123`) |
 | `.github/workflows/release.yml` | Build APK + IPA và tạo GitHub Release |
 
 ## MQTT (khớp firmware)
 
 - Broker: `wss://mqtt.duynguyen.io.vn:443/mqtt`
-- Chip ID mặc định firmware: `123`
+- Chip ID mặc định firmware nhà kính / CAM: `123`
+- Chip ESP8266 đất / DoAm: `8266`
 - Telemetry: `tele/{chipId}_vitals/status`, `tele/{chipId}_pump/status`, …
 - Điều khiển: `cmnd/{chipId}_pump/POWER` → `ON` \| `OFF` (chỉ khi **MANUAL**)
 - Mode: `cmnd/{chipId}_mode/POWER` → `AUTO` \| `MANUAL`
+
+## Xiaozhi MCP (trợ lý giọng nói “Miền Trung”)
+
+```bat
+cd server\xiaozhi_mcp_bridge
+copy .env.example .env
+REM dán XIAOZHI_URL (wss://api.xiaozhi.me/mcp/?token=...) vào .env
+docker compose up -d --build
+```
+
+- Health: http://127.0.0.1:8791/health
+- Prompt agent: `server/xiaozhi_mcp_bridge/XIAOZHI_SMART_FARM_PROMPT.md`
+- Chi tiết: `server/xiaozhi_mcp_bridge/README.md`
 
 ## Phát hiện sâu bệnh (Leaf AI)
 
