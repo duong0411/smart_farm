@@ -1,3 +1,4 @@
+# torch installed separately (CPU wheel) in Dockerfile
 ultralytics>=8.3.0
 opencv-python-headless>=4.8.0
 paho-mqtt>=2.0.0

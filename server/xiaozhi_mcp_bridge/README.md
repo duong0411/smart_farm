@@ -12,6 +12,19 @@ Bridge Docker: Xiaozhi gọi tool MCP → publish MQTT tới firmware Smart Farm
 
 ## Chạy Docker
 
+**Khuyến nghị — full stack** (Leaf AI + bridge + pest counter):
+
+```bat
+cd D:\duongpv\smart_farm
+copy .env.example .env
+REM dán XIAOZHI_URL đầy đủ token vào .env
+docker compose up -d --build
+```
+
+Chi tiết: `../../DOCKER.md`.
+
+**Chỉ bridge** (standalone):
+
 ```bat
 cd D:\duongpv\smart_farm\server\xiaozhi_mcp_bridge
 copy .env.example .env

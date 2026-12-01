@@ -17,7 +17,13 @@ import paho.mqtt.client as mqtt
 from Crypto.Cipher import AES
 from ultralytics import YOLO
 
-ROOT = Path(__file__).resolve().parents[2]
+# Host: .../smart_farm/server/pest_mqtt_counter/pest_counter.py → parents[2]=repo root
+# Docker: /app/pest_counter.py → no parents[2]; use PEST_ONNX env (/models/bestsau.onnx)
+_FILE = Path(__file__).resolve()
+try:
+    ROOT = _FILE.parents[2]
+except IndexError:
+    ROOT = _FILE.parent
 DEFAULT_ONNX = ROOT / "bestsau.onnx"
 
 MQTT_HOST = os.environ.get("MQTT_HOST", "mqtt.duynguyen.io.vn")
