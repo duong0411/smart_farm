@@ -1,17 +1,37 @@
-# smart_farm_app
+# Smart Farm mobile
 
-A new Flutter project.
+Flutter app: MQTT nhà kính + **camera ESP32 MQTT stream** + **nhận diện sâu bọ on-device (ncnn)**.
 
-## Getting Started
+## Model
 
-This project is a starting point for a Flutter application.
+| Item | Value |
+|------|--------|
+| Source ONNX | `D:\duongpv\smart_farm\bestsau.onnx` |
+| ncnn assets | `assets/models/pest.param`, `pest.bin`, `pest_labels.json` |
+| Classes | cam_bien_nhiet_do, cay, hoa, ong_voi, sau |
+| UI VI | Cảm biến nhiệt độ, Cây, Hoa, Ống vòi, Sâu bọ |
+| Input | 640×640 letterbox, /255 |
+| Native | `native/pest_ncnn` (C API `pest_ncnn_*`) |
 
-A few resources to get you started if this is your first Flutter project:
+Re-export:
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```bash
+python ../tools/export_pest_ncnn.py
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## MQTT camera
+
+- Broker: `wss://mqtt.duynguyen.io.vn:443/mqtt`
+- Topics: `tele/{chip}_cam/frame|status`, `cmnd/{chip}_cam/STREAM|SNAP`
+- Default chip (firmware): `123`
+- AES default: `SmartFarmCamKey!`
+
+## Run
+
+```bash
+flutter pub get
+flutter run
+```
+
+Native Android links via CMake (`android/app/build.gradle.kts` → `native/pest_ncnn`).  
+iOS: CocoaPods `pod 'pest_ncnn'` in `ios/Podfile`.
