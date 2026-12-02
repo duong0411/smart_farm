@@ -112,6 +112,25 @@ function pubRules(deviceRules, body) {
   return true;
 }
 
+function parsePestLoose(raw) {
+  // App cũ publish Latin-1 bị cắt byte (đ → 0x11...) nên JSON.parse lỗi; làm sạch ký tự điều khiển rồi thử lại.
+  try {
+    return JSON.parse(raw.replace(/[\u0000-\u001f]/g, ' '));
+  } catch (_) {
+    /* fallback regex */
+  }
+  const sau = /"sau"\s*:\s*(\d+)/.exec(raw);
+  if (!sau) return null;
+  const total = /"total_objects"\s*:\s*(\d+)/.exec(raw);
+  const src = /"source"\s*:\s*"([^"]*)"/.exec(raw);
+  const ts = /"ts"\s*:\s*"([^"]*)"/.exec(raw);
+  return {
+    sau: Number(sau[1]),
+    total_objects: total ? Number(total[1]) : null,
+    source: src ? src[1] : 'phone-camera-ncnn',
+    ts: ts ? ts[1] : null,
+  };
+}
 function connectMqtt() {
   console.log('[MQTT] connecting', MQTT_URL, 'chip=', CHIP_ID);
   mqttClient = mqtt.connect(MQTT_URL, {
@@ -168,6 +187,7 @@ function connectMqtt() {
 
     const pestMatch = /^tele\/(.+)_pest\/status$/.exec(topic);
     if (pestMatch) {
+      if (!json) json = parsePestLoose(raw);
       if (json) {
         cache.pest = json;
         cache.pestChip = pestMatch[1];

@@ -319,7 +319,7 @@ class MqttService extends ChangeNotifier {
     final c = _client;
     if (c == null || !isConnected) return;
     final builder = MqttClientPayloadBuilder();
-    builder.addString(payload);
+    builder.addUTF8String(payload);
     c.publishMessage(topic, MqttQos.atMostOnce, builder.payload!);
   }
 
