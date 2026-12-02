@@ -6,7 +6,6 @@ Bridge Docker: Xiaozhi gọi tool MCP → publish MQTT tới firmware Smart Farm
 |------|----------|------|
 | `123` | `SmartFarm_ESP32.ino` | Đèn, bơm, quạt, DHT, đất ADC, CO2, nước |
 | `8266` | `SmartFarm_ESP8266` / DoAm | Độ ẩm đất %, bơm |
-| `123` (cam) | `ESP32_CAM_MqttStream` | Stream / SNAP MQTT |
 
 **Không** tự đẩy mặc định rule AUTO về nước — `set_auto_rules` chỉ gửi field được chỉ định.
 
@@ -61,12 +60,10 @@ npm start
 | `read_co2` | CO2 ppm / raw |
 | `read_pest_count` | Đếm sâu bọ class `sau` từ `tele/{chip}_pest/status` |
 | `read_pest_alerts` | Pest count MQTT + bệnh lá Leaf AI `:3090` |
-| `cam_stream` | ON/OFF stream cam |
-| `cam_snap` | Chụp khung MQTT |
 
 Debug pest: http://127.0.0.1:8791/pest
 
-Pest publisher: `../pest_mqtt_counter/` hoặc app mobile ncnn.
+Pest publisher: app mobile (tab Camera, camera điện thoại / RTSP, model ncnn) → `tele/{chipId}_pest/status`. Bridge nghe chip `PEST_CHIP_ID`, `CHIP_ID`, `SOIL_CHIP_ID`; quá `PEST_STALE_SEC` giây không có tin mới thì báo số liệu cũ.
 
 ## MQTT map (CHIP_ID=123)
 

@@ -3,12 +3,11 @@
 # Services:
 #   leaf-ai              :3090  Leaf disease TFLite API
 #   xiaozhi-mcp-smartfarm :8791 Xiaozhi MCP ↔ MQTT bridge
-#   pest-mqtt-counter         YOLO bestsau on CAM frames → tele/{chip}_pest/status
+#   (Đếm sâu bọ: app điện thoại → tele/{chip}_pest/status → xiaozhi-mcp-smartfarm)
 #
 # Setup:
 #   copy .env.example .env
 #   # paste XIAOZHI_URL (JWT) — never commit .env
-#   # ensure ./bestsau.onnx exists (gitignored; needed by pest-mqtt-counter)
 #   docker compose up -d --build
 #
 # Does NOT push AUTO water-rule defaults onto firmware.
@@ -59,7 +58,8 @@ services:
       LEAF_AI_URL: ${LEAF_AI_URL:-http://leaf-ai:3090}
       CHIP_ID: ${CHIP_ID:-123}
       SOIL_CHIP_ID: ${SOIL_CHIP_ID:-8266}
-      CAM_CHIP_ID: ${CAM_CHIP_ID:-123}
+      PEST_CHIP_ID: ${PEST_CHIP_ID:-}
+      PEST_STALE_SEC: ${PEST_STALE_SEC:-60}
       MQTT_URL: ${MQTT_URL:-wss://mqtt.duynguyen.io.vn/mqtt}
     ports:
       - "8791:8791"
@@ -80,31 +80,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
-    restart: unless-stopped
-    networks:
-      - smartfarm
-
-  pest-mqtt-counter:
-    build:
-      context: ./server/pest_mqtt_counter
-    image: duong0411/smartfarm-pest-mqtt-counter:latest
-    container_name: pest-mqtt-counter
-    env_file:
-      - .env
-    environment:
-      PEST_ONNX: /models/bestsau.onnx
-      CHIP_ID: ${CHIP_ID:-123}
-      CAM_CHIP_ID: ${CAM_CHIP_ID:-123}
-      MQTT_HOST: ${MQTT_HOST:-mqtt.duynguyen.io.vn}
-      MQTT_PORT: ${MQTT_PORT:-443}
-      MQTT_PATH: ${MQTT_PATH:-/mqtt}
-      CAM_AES_KEY_HEX: ${CAM_AES_KEY_HEX:-536d6172744661726d43616d4b657921}
-      PEST_CONF: ${PEST_CONF:-0.25}
-      PEST_IOU: ${PEST_IOU:-0.45}
-      PEST_INTERVAL_S: ${PEST_INTERVAL_S:-2.0}
-    volumes:
-      # Local ONNX (gitignored). Place at repo root before first up.
-      - ./bestsau.onnx:/models/bestsau.onnx:ro
     restart: unless-stopped
     networks:
       - smartfarm

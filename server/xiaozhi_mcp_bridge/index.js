@@ -19,7 +19,10 @@ const XIAOZHI_URL = process.env.XIAOZHI_URL || '';
 const MQTT_URL = process.env.MQTT_URL || 'wss://mqtt.duynguyen.io.vn/mqtt';
 const CHIP_ID = process.env.CHIP_ID || '123';
 const SOIL_CHIP_ID = process.env.SOIL_CHIP_ID || '8266';
-const CAM_CHIP_ID = process.env.CAM_CHIP_ID || CHIP_ID;
+const PEST_CHIP_ID = process.env.PEST_CHIP_ID || '';
+const PEST_STALE_SEC = Number(process.env.PEST_STALE_SEC || 60);
+// App điện thoại publish tele/{chipId nhập trong app}_pest/status — nghe cả chip nhà kính, chip đất và PEST_CHIP_ID.
+const PEST_CHIPS = [...new Set([PEST_CHIP_ID, CHIP_ID, SOIL_CHIP_ID].filter(Boolean))];
 const LEAF_AI_URL = (process.env.LEAF_AI_URL || 'http://127.0.0.1:3090').replace(/\/$/, '');
 const PORT = Number(process.env.PORT || 8791);
 
@@ -38,7 +41,6 @@ function devices(chip) {
     co2: `${chip}_co2_greenhouse`,
     ldr: `${chip}_ldr_greenhouse`,
     water: `${chip}_water_tank`,
-    cam: `${chip}_cam`,
   };
 }
 
@@ -50,7 +52,6 @@ const SOIL_DEV = {
   rules: `${SOIL_CHIP_ID}_rules`,
   vitals: `${SOIL_CHIP_ID}_vitals`,
 };
-const CAM_DEV = `${CAM_CHIP_ID}_cam`;
 
 const cache = {
   mode: 'MANUAL',
@@ -75,8 +76,8 @@ const cache = {
     soilOnPct: null,
     soilOffPct: null,
   },
-  camOnline: false,
   pest: null,
+  pestChip: null,
   pestUpdatedAt: 0,
   updatedAt: 0,
 };
@@ -136,8 +137,7 @@ function connectMqtt() {
       `tele/${DEV.ldr}/status`,
       `tele/${DEV.water}/status`,
       `tele/${CHIP_ID}/status`,
-      `tele/${CAM_DEV}/status`,
-      `tele/${CAM_CHIP_ID}_pest/status`,
+      ...PEST_CHIPS.map((c) => `tele/${c}_pest/status`),
       `tele/${SOIL_DEV.vitals}/status`,
       `tele/${SOIL_DEV.soil}/status`,
       `tele/${SOIL_DEV.pump}/status`,
@@ -166,20 +166,16 @@ function connectMqtt() {
       /* plain */
     }
 
-    if (topic.includes(`/${CAM_CHIP_ID}_pest/`) || topic.endsWith(`${CAM_CHIP_ID}_pest/status`)) {
+    const pestMatch = /^tele\/(.+)_pest\/status$/.exec(topic);
+    if (pestMatch) {
       if (json) {
         cache.pest = json;
+        cache.pestChip = pestMatch[1];
         cache.pestUpdatedAt = Date.now();
         console.log(
-          `[MQTT] pest cache sau=${json.sau ?? json.count_sau ?? '?'} source=${json.source || '?'}`,
+          `[MQTT] pest (điện thoại) chip=${pestMatch[1]} sau=${json.sau ?? json.count_sau ?? '?'} source=${json.source || '?'}`,
         );
       }
-      return;
-    }
-
-    if (topic.includes(`${CAM_DEV}/`)) {
-      const st = String(json?.value || raw).toLowerCase();
-      cache.camOnline = st.includes('online') || st === 'on' || st.includes('stream');
       return;
     }
 
@@ -400,7 +396,7 @@ function tools() {
     {
       name: 'read_farm_status',
       description:
-        'Đọc toàn bộ trạng thái nhà kính: chế độ, nhiệt độ, độ ẩm KK, đất, CO2, nước, đèn, bơm, quạt, cam. Dùng khi hỏi nhà kính thế nào.',
+        'Đọc toàn bộ trạng thái nhà kính: chế độ, nhiệt độ, độ ẩm KK, đất, CO2, nước, đèn, bơm, quạt, số sâu bọ từ app điện thoại. Dùng khi hỏi nhà kính thế nào.',
       inputSchema: { type: 'object', properties: {} },
     },
     {
@@ -421,35 +417,19 @@ function tools() {
     {
       name: 'read_pest_count',
       description:
-        'Đếm sâu bọ (class sau / Sâu bọ) từ camera ESP32-CAM qua MQTT tele/{chip}_pest/status. Nguồn: bestsau YOLO (pest_mqtt_counter) hoặc app mobile ncnn. Dùng khi hỏi “có bao nhiêu sâu”.',
+        'Đếm sâu bọ (class sau / Sâu bọ) do app Smart Farm trên điện thoại nhận diện (camera điện thoại hoặc link RTSP, model ncnn) và publish qua MQTT tele/{chip}_pest/status. Cần mở tab Camera trong app. Dùng khi hỏi “có bao nhiêu sâu”.',
       inputSchema: { type: 'object', properties: {} },
     },
     {
       name: 'read_pest_alerts',
       description:
-        'Tổng hợp: (1) số sâu bọ class sau từ camera MQTT nếu có; (2) cảnh báo bệnh lá Leaf AI :3090 (KHÔNG phải đếm sâu YOLO). Hỏi sâu bọ ưu tiên read_pest_count.',
+        'Tổng hợp: (1) số sâu bọ class sau từ app điện thoại nếu có; (2) cảnh báo bệnh lá Leaf AI :3090 (KHÔNG phải đếm sâu). Hỏi sâu bọ ưu tiên read_pest_count.',
       inputSchema: {
         type: 'object',
         properties: {
           limit: { type: 'integer', description: 'Số bản ghi bệnh lá Leaf AI (1-20), mặc định 5' },
         },
       },
-    },
-    {
-      name: 'cam_stream',
-      description: 'Bật/tắt stream camera ESP32-CAM MQTT (cmnd/{camChip}_cam/STREAM).',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          state: { type: 'string', enum: ['ON', 'OFF'] },
-        },
-        required: ['state'],
-      },
-    },
-    {
-      name: 'cam_snap',
-      description: 'Chụp một khung hình từ ESP32-CAM (cmnd/{camChip}_cam/SNAP).',
-      inputSchema: { type: 'object', properties: {} },
     },
   ];
 }
@@ -468,6 +448,10 @@ function pestAgeSec() {
   return cache.pestUpdatedAt ? Math.round((Date.now() - cache.pestUpdatedAt) / 1000) : null;
 }
 
+function pestTopicHint() {
+  return PEST_CHIPS.map((c) => `tele/${c}_pest/status`).join(' hoặc ');
+}
+
 function readPestCountPayload() {
   const p = cache.pest;
   if (!p) {
@@ -475,31 +459,36 @@ function readPestCountPayload() {
       so_sau_bo: null,
       class: 'sau',
       label_vi: 'Sâu bọ',
-      loi: 'Chưa có tele/' + CAM_CHIP_ID + '_pest/status',
+      nguon: 'app_dien_thoai',
+      loi: 'Chưa nhận được số sâu bọ từ app điện thoại (' + pestTopicHint() + ')',
       goi_y:
-        'Chạy server/pest_mqtt_counter (bestsau.onnx trên frame cam MQTT) hoặc mở tab Camera app mobile (ncnn) để publish đếm sâu.',
-      cam_chip: CAM_CHIP_ID,
-      topic: `tele/${CAM_CHIP_ID}_pest/status`,
+        'Mở app Smart Farm → tab Camera, bật camera điện thoại hoặc link RTSP và bật nhận diện sâu bọ, rồi hỏi lại. App phải kết nối MQTT cùng Chip ID.',
     };
   }
   const sau = Number(p.sau ?? p.count_sau ?? p.sau_count ?? 0);
+  const age = pestAgeSec();
+  const stale = age != null && age > PEST_STALE_SEC;
   return {
-    so_sau_bo: sau,
+    so_sau_bo: stale ? null : sau,
+    so_sau_bo_lan_cuoi: sau,
     class: 'sau',
     label_vi: 'Sâu bọ',
+    nguon: 'app_dien_thoai',
     by_class: p.by_class || null,
     by_class_vi: p.by_class_vi || null,
     total_objects: p.total_objects ?? null,
-    source: p.source || 'mqtt-pest',
+    source: p.source || 'app-phone',
     model: p.model || null,
-    chip: p.chip || CAM_CHIP_ID,
+    chip: cache.pestChip || p.chip || null,
     ts: p.ts || null,
-    du_lieu_cu_giay: pestAgeSec(),
-    topic: `tele/${CAM_CHIP_ID}_pest/status`,
-    tra_loi_goi_y:
-      sau > 0
-        ? `Camera đang thấy khoảng ${sau} sâu bọ (class sau). Nên ra ngoài kiểm tra mắt thường.`
-        : 'Camera chưa thấy sâu bọ (class sau) trên khung hình gần nhất.',
+    du_lieu_cu_giay: age,
+    du_lieu_cu: stale,
+    topic: cache.pestChip ? `tele/${cache.pestChip}_pest/status` : pestTopicHint(),
+    tra_loi_goi_y: stale
+      ? `Số liệu sâu bọ đã cũ (${age} giây) — app điện thoại có vẻ đã tắt camera. Nhờ mở lại tab Camera trong app (lần cuối thấy ${sau} sâu bọ).`
+      : sau > 0
+        ? `App điện thoại đang thấy khoảng ${sau} sâu bọ (class sau). Nên ra ngoài kiểm tra mắt thường.`
+        : 'App điện thoại chưa thấy sâu bọ (class sau) trên khung hình gần nhất.',
   };
 }
 
@@ -727,7 +716,6 @@ async function handleTool(name, args) {
       {
         chip_nha_kinh: CHIP_ID,
         chip_dat: SOIL_CHIP_ID,
-        chip_cam: CAM_CHIP_ID,
         che_do: cache.mode,
         nhiet_do_C: cache.temp,
         do_am_khong_khi_pct: cache.humi,
@@ -740,8 +728,7 @@ async function handleTool(name, args) {
         den: cache.light,
         bom: cache.pump,
         quat: cache.fan1,
-        cam_online: cache.camOnline,
-        so_sau_bo: cache.pest ? Number(cache.pest.sau ?? cache.pest.count_sau ?? 0) : null,
+        so_sau_bo: readPestCountPayload().so_sau_bo,
         pest_source: cache.pest?.source || null,
         pest_age_sec: pestAgeSec(),
         bom_8266: cache.soil8266.pump,
@@ -754,19 +741,6 @@ async function handleTool(name, args) {
     );
   }
 
-  if (name === 'cam_stream') {
-    const state = args.state === 'ON' ? 'ON' : 'OFF';
-    const ok = pub(CAM_DEV, state, 'STREAM');
-    if (!ok) return 'Chưa gửi được lệnh camera — MQTT chưa sẵn sàng.';
-    return `Đã gửi STREAM=${state} tới cmnd/${CAM_DEV}/STREAM.`;
-  }
-
-  if (name === 'cam_snap') {
-    const ok = pub(CAM_DEV, '1', 'SNAP');
-    if (!ok) return 'Chưa gửi được SNAP — MQTT chưa sẵn sàng.';
-    return `Đã gửi SNAP tới cmnd/${CAM_DEV}/SNAP. Ảnh đi qua MQTT tele/${CAM_DEV}/frame (app/AI).`;
-  }
-
   if (name === 'read_pest_count') {
     return readPestCountPayload();
   }
@@ -774,10 +748,10 @@ async function handleTool(name, args) {
   if (name === 'read_pest_alerts') {
     const leaf = await fetchLeafAlerts(args.limit);
     return {
-      dem_sau_bo_camera: readPestCountPayload(),
+      dem_sau_bo_dien_thoai: readPestCountPayload(),
       benh_la_leaf_ai: leaf,
       huong_dan:
-        'Hỏi “có bao nhiêu sâu” → dùng số ở dem_sau_bo_camera.so_sau_bo (class sau). Bệnh lá Leaf AI là nguồn khác.',
+        'Hỏi “có bao nhiêu sâu” → dùng số ở dem_sau_bo_dien_thoai.so_sau_bo (class sau, từ app điện thoại). Bệnh lá Leaf AI là nguồn khác.',
     };
   }
 
@@ -894,7 +868,7 @@ function startHealthServer() {
           service: 'xiaozhi-mcp-smartfarm',
           chipId: CHIP_ID,
           soilChipId: SOIL_CHIP_ID,
-          camChipId: CAM_CHIP_ID,
+          pestChips: PEST_CHIPS,
           leafAiUrl: LEAF_AI_URL,
           mqtt: !!(mqttClient && mqttClient.connected),
           xiaozhi: !!(ws && ws.readyState === WebSocket.OPEN),
@@ -911,6 +885,7 @@ function startHealthServer() {
             fan1: cache.fan1,
             soil8266: cache.soil8266,
             pestSau: cache.pest ? Number(cache.pest.sau ?? 0) : null,
+            pestChip: cache.pestChip,
             pestSource: cache.pest?.source || null,
             pestAgeSec: pestAgeSec(),
           },

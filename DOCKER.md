@@ -6,7 +6,6 @@ Một lệnh đưa lên **toàn bộ** server pieces hiện có trong repo.
 |---------|-----------|-----------|---------|
 | `leaf-ai` | `leaf-ai` | **3090** | Bệnh lá TFLite (`/api/leaf/*`) |
 | `xiaozhi-mcp-smartfarm` | `xiaozhi-mcp-smartfarm` | **8791** | Xiaozhi MCP ↔ MQTT (`/health`, `/pest`) |
-| `pest-mqtt-counter` | `pest-mqtt-counter` | — (MQTT only) | bestsau.onnx trên `tele/{chip}_cam/frame` → `tele/{chip}_pest/status` |
 
 Compose: `D:\duongpv\smart_farm\docker-compose.yml`  
 Env mẫu: `D:\duongpv\smart_farm\.env.example`
@@ -18,9 +17,6 @@ cd D:\duongpv\smart_farm
 copy .env.example .env
 REM dán XIAOZHI_URL đầy đủ token vào .env — KHÔNG commit .env
 
-REM cần file model pest (gitignored):
-REM   D:\duongpv\smart_farm\bestsau.onnx
-
 docker compose up -d --build
 docker compose ps
 docker compose logs -f
@@ -30,7 +26,9 @@ Health checks:
 
 - Leaf AI: http://127.0.0.1:3090/health  
 - Xiaozhi bridge: http://127.0.0.1:8791/health  
-- Pest cache (bridge): http://127.0.0.1:8791/pest  
+- Số sâu bọ từ app điện thoại (bridge): http://127.0.0.1:8791/pest  
+
+Đếm sâu bọ: mở tab **Camera** trong app Smart Farm (camera điện thoại hoặc RTSP) → app nhận diện bằng ncnn và publish `tele/{chipId}_pest/status` → bridge đọc cho Xiaozhi. Không còn ESP32-CAM hay service `pest-mqtt-counter`. Biến `PEST_CHIP_ID` (tuỳ chọn) và `PEST_STALE_SEC` (mặc định 60 giây) cấu hình trong `.env`.
 
 Dừng: `docker compose down`
 

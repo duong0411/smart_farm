@@ -11,8 +11,7 @@ Firmware ESP32 + app Flutter cho nhà kính thông minh: cảm biến, bơm / đ
 | `mobile/` | App Flutter (Android + iOS) |
 | `leaf_ai/` | Server AI sâu bệnh + firmware ESP32-CAM Capture |
 | `server/xiaozhi_mcp_bridge/` | Bridge Docker Xiaozhi MCP → MQTT Smart Farm (`CHIP_ID=123`) |
-| `server/pest_mqtt_counter/` | YOLO bestsau trên frame CAM MQTT → `tele/{chip}_pest/status` |
-| `docker-compose.yml` | **Stack đầy đủ**: Leaf AI + Xiaozhi MCP + pest counter |
+| `docker-compose.yml` | **Stack đầy đủ**: Leaf AI + Xiaozhi MCP (số sâu bọ lấy từ app điện thoại) |
 | `.github/workflows/release.yml` | Build APK + IPA và tạo GitHub Release |
 
 ## Docker — chạy cả stack server
@@ -21,7 +20,6 @@ Firmware ESP32 + app Flutter cho nhà kính thông minh: cảm biến, bơm / đ
 cd D:\duongpv\smart_farm
 copy .env.example .env
 REM dán XIAOZHI_URL (wss://…?token=…) vào .env — không commit JWT
-REM cần bestsau.onnx ở root repo (gitignored) cho pest-mqtt-counter
 
 docker compose up -d --build
 ```
@@ -30,7 +28,6 @@ docker compose up -d --build
 |---------|------|----------------|
 | `leaf-ai` | 3090 | http://127.0.0.1:3090/health |
 | `xiaozhi-mcp-smartfarm` | 8791 | http://127.0.0.1:8791/health · `/pest` |
-| `pest-mqtt-counter` | — | MQTT WSS outbound only |
 
 Chi tiết: [`DOCKER.md`](DOCKER.md). Stack **không** đẩy mặc định AUTO nước lên board.
 
