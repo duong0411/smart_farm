@@ -77,10 +77,9 @@ class _ChipIdScreenState extends State<ChipIdScreen> {
           ),
           const SizedBox(height: 8),
           const Text(
-            'ESP8266 tưới đất: Chip ID = 8266\n'
-            'ESP32 nhà kính / CAM: mặc định 123\n'
-            'Kết nối WiFi ESP8266 qua AP SmartFarm (portal 192.168.4.1), '
-            'rồi nhập Chip ID tương ứng để điều khiển qua MQTT.',
+            'Nhập Chip ID đã cấu hình trên ESP32 / ESP32-CAM (mặc định: 123). '
+            'Cùng ID để xem Camera stream MQTT. '
+            'App sẽ subscribe tele/{id}_* và điều khiển cmnd/{id}_pump/POWER.',
             style: TextStyle(color: AppColors.muted, height: 1.4),
           ),
           const SizedBox(height: 24),
@@ -90,7 +89,7 @@ class _ChipIdScreenState extends State<ChipIdScreen> {
             onSubmitted: (_) => _connect(),
             decoration: const InputDecoration(
               labelText: 'Chip ID',
-              hintText: '8266',
+              hintText: '123',
               prefixIcon: Icon(Icons.memory),
             ),
           ),

@@ -802,7 +802,7 @@ class _CameraStreamScreenState extends State<CameraStreamScreen>
     return Scaffold(
       backgroundColor: AppColors.cream,
       appBar: AppBar(
-        title: const Text('Camera & Sâu bọ'),
+        title: const Text('Camera'),
         actions: [
           if (isPhone && camReady && isBack)
             IconButton(

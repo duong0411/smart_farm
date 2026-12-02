@@ -38,7 +38,7 @@ class _HomeShellState extends State<HomeShell> {
           NavigationDestination(
             icon: Icon(Icons.videocam_outlined),
             selectedIcon: Icon(Icons.videocam, color: AppColors.water),
-            label: 'Sâu bọ',
+            label: 'Camera',
           ),
         ],
       ),
