@@ -1,7 +1,7 @@
 name: smart_farm_app
 description: Smart Farm — MQTT ESP32, camera điện thoại, nhận diện sâu bọ ncnn
 publish_to: 'none'
-version: 1.4.0+10
+version: 1.4.1+11
 
 environment:
   sdk: ^3.13.7

@@ -304,6 +304,8 @@ class MqttService extends ChangeNotifier {
       _state = _state.copyWith(
         soilOnPct: onPct ?? _state.soilOnPct,
         soilOffPct: offPct ?? _state.soilOffPct,
+        co2OnPpm: (json['co2FanOn'] as num?)?.toInt() ?? _state.co2OnPpm,
+        co2OffPpm: (json['co2FanOff'] as num?)?.toInt() ?? _state.co2OffPpm,
         mode: mode ?? _state.mode,
         lastUpdate: now,
         online: true,
@@ -353,6 +355,18 @@ class MqttService extends ChangeNotifier {
         '{"soilOnPct":$on,"soilOffPct":$off,"mode":"${_state.mode}"}';
     publish('cmnd/${_chipId}_rules/SET', payload);
     _state = _state.copyWith(soilOnPct: on, soilOffPct: off);
+    notifyListeners();
+  }
+
+  /// Ngưỡng CO₂ (ppm): bật quạt khi >= [onPpm], tắt khi <= [offPpm]
+  void setCo2Thresholds({required int onPpm, required int offPpm}) {
+    var on = onPpm.clamp(0, 5000);
+    var off = offPpm.clamp(0, 5000);
+    if (off >= on) off = on > 50 ? on - 50 : 0;
+    final payload =
+        '{"co2FanOn":$on,"co2FanOff":$off,"mode":"${_state.mode}"}';
+    publish('cmnd/${_chipId}_rules/SET', payload);
+    _state = _state.copyWith(co2OnPpm: on, co2OffPpm: off);
     notifyListeners();
   }
 

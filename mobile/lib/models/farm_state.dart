@@ -17,6 +17,8 @@ class FarmState {
   final String mode; // AUTO | MANUAL
   final int soilOnPct; // bật bơm khi ẩm < ngưỡng
   final int soilOffPct; // tắt bơm khi ẩm >= ngưỡng
+  final int co2OnPpm; // bật quạt khi CO₂ >= ngưỡng (ppm)
+  final int co2OffPpm; // tắt quạt khi CO₂ <= ngưỡng (ppm)
   final DateTime? lastUpdate;
 
   const FarmState({
@@ -38,6 +40,8 @@ class FarmState {
     this.mode = 'AUTO',
     this.soilOnPct = 40,
     this.soilOffPct = 55,
+    this.co2OnPpm = 1000,
+    this.co2OffPpm = 800,
     this.lastUpdate,
   });
 
@@ -62,6 +66,8 @@ class FarmState {
     String? mode,
     int? soilOnPct,
     int? soilOffPct,
+    int? co2OnPpm,
+    int? co2OffPpm,
     DateTime? lastUpdate,
   }) {
     return FarmState(
@@ -83,6 +89,8 @@ class FarmState {
       mode: mode ?? this.mode,
       soilOnPct: soilOnPct ?? this.soilOnPct,
       soilOffPct: soilOffPct ?? this.soilOffPct,
+      co2OnPpm: co2OnPpm ?? this.co2OnPpm,
+      co2OffPpm: co2OffPpm ?? this.co2OffPpm,
       lastUpdate: lastUpdate ?? this.lastUpdate,
     );
   }
@@ -109,6 +117,8 @@ class FarmState {
       mode: (j['mode'] ?? 'AUTO').toString(),
       soilOnPct: (j['soilOnPct'] as num?)?.toInt() ?? 40,
       soilOffPct: (j['soilOffPct'] as num?)?.toInt() ?? 55,
+      co2OnPpm: (j['co2FanOn'] as num?)?.toInt() ?? 1000,
+      co2OffPpm: (j['co2FanOff'] as num?)?.toInt() ?? 800,
       lastUpdate: DateTime.now(),
     );
   }

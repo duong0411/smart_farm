@@ -207,6 +207,14 @@ class DashboardScreen extends StatelessWidget {
                     : null,
               ),
             ),
+            _Co2ThresholdCard(
+              onPpm: s.co2OnPpm,
+              offPpm: s.co2OffPpm,
+              ppmNow: s.co2Ppm.round(),
+              enabled: mqtt.isConnected,
+              onSave: (onPpm, offPpm) =>
+                  mqtt.setCo2Thresholds(onPpm: onPpm, offPpm: offPpm),
+            ),
             const SizedBox(height: 8),
             OutlinedButton.icon(
               onPressed: mqtt.isConnected ? mqtt.calibrateCo2 : null,
@@ -521,6 +529,145 @@ class _SoilThresholdCardState extends State<_SoilThresholdCard> {
                         SnackBar(
                           content: Text(
                             'Đã gửi ngưỡng: bật < ${_on.round()}%, tắt ≥ ${_off.round()}%',
+                          ),
+                        ),
+                      );
+                    }
+                  : null,
+              icon: const Icon(Icons.save_outlined, size: 18),
+              label: const Text('Lưu ngưỡng'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Co2ThresholdCard extends StatefulWidget {
+  final int onPpm;
+  final int offPpm;
+  final int ppmNow;
+  final bool enabled;
+  final void Function(int onPpm, int offPpm) onSave;
+
+  const _Co2ThresholdCard({
+    required this.onPpm,
+    required this.offPpm,
+    required this.ppmNow,
+    required this.enabled,
+    required this.onSave,
+  });
+
+  @override
+  State<_Co2ThresholdCard> createState() => _Co2ThresholdCardState();
+}
+
+class _Co2ThresholdCardState extends State<_Co2ThresholdCard> {
+  late double _on;
+  late double _off;
+
+  @override
+  void initState() {
+    super.initState();
+    _on = widget.onPpm.toDouble().clamp(0, 5000);
+    _off = widget.offPpm.toDouble().clamp(0, 5000);
+  }
+
+  @override
+  void didUpdateWidget(covariant _Co2ThresholdCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.onPpm != widget.onPpm) {
+      _on = widget.onPpm.toDouble().clamp(0, 5000);
+    }
+    if (oldWidget.offPpm != widget.offPpm) {
+      _off = widget.offPpm.toDouble().clamp(0, 5000);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFDCE8DA)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const CircleAvatar(
+                backgroundColor: AppColors.sand,
+                child: Icon(Icons.co2, color: AppColors.leaf),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Ngưỡng CO₂ (ppm) → quạt',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      'Hiện ${widget.ppmNow} ppm · Bật ≥ ${_on.round()} · Tắt ≤ ${_off.round()}',
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text('Bật quạt khi CO₂ ≥ ${_on.round()} ppm',
+              style: const TextStyle(fontSize: 13)),
+          Slider(
+            value: _on,
+            min: 0,
+            max: 5000,
+            divisions: 100,
+            label: '${_on.round()} ppm',
+            activeColor: AppColors.amber,
+            onChanged: widget.enabled
+                ? (v) => setState(() {
+                      _on = v;
+                      if (_off >= _on) _off = (_on - 50).clamp(0, 5000);
+                    })
+                : null,
+          ),
+          Text('Tắt quạt khi CO₂ ≤ ${_off.round()} ppm',
+              style: const TextStyle(fontSize: 13)),
+          Slider(
+            value: _off,
+            min: 0,
+            max: 5000,
+            divisions: 100,
+            label: '${_off.round()} ppm',
+            activeColor: AppColors.mint,
+            onChanged: widget.enabled
+                ? (v) => setState(() {
+                      _off = v;
+                      if (_off >= _on) _on = (_off + 50).clamp(0, 5000);
+                    })
+                : null,
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: widget.enabled
+                  ? () {
+                      widget.onSave(_on.round(), _off.round());
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Đã gửi ngưỡng: bật ≥ ${_on.round()} ppm, tắt ≤ ${_off.round()} ppm',
                           ),
                         ),
                       );
