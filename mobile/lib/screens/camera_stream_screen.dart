@@ -381,7 +381,7 @@ class _CameraStreamScreenState extends State<CameraStreamScreen>
         frame.bytes,
         frame.width,
         frame.height,
-        conf: _conf,
+        conf: _conf < 0.01 ? 0.01 : _conf,
       );
       sw.stop();
 
@@ -598,7 +598,7 @@ class _CameraStreamScreenState extends State<CameraStreamScreen>
         frame.bytes,
         frame.width,
         frame.height,
-        conf: _conf,
+        conf: _conf < 0.01 ? 0.01 : _conf,
       );
       sw.stop();
 
@@ -669,7 +669,7 @@ class _CameraStreamScreenState extends State<CameraStreamScreen>
           decoded.rgba,
           decoded.width,
           decoded.height,
-          conf: _conf,
+          conf: _conf < 0.01 ? 0.01 : _conf,
         );
         sw.stop();
         inferMs = sw.elapsedMilliseconds;
@@ -945,9 +945,9 @@ class _CameraStreamScreenState extends State<CameraStreamScreen>
               Expanded(
                 child: Slider(
                   value: _conf,
-                  min: 0.15,
-                  max: 0.75,
-                  divisions: 12,
+                  min: 0.0,
+                  max: 1.0,
+                  divisions: 100,
                   activeColor: AppColors.mint,
                   label: '${(_conf * 100).round()}%',
                   onChanged: (v) => setState(() => _conf = v),
