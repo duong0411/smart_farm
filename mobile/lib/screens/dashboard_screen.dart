@@ -112,7 +112,7 @@ class DashboardScreen extends StatelessWidget {
                 _SensorTile(
                   icon: Icons.grass,
                   label: 'Độ ẩm đất',
-                  value: '${s.soil}',
+                  value: '${s.soil}%',
                   color: AppColors.mint,
                 ),
                 _SensorTile(
