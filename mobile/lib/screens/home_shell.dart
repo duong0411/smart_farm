@@ -19,9 +19,9 @@ class _HomeShellState extends State<HomeShell> {
     return Scaffold(
       body: IndexedStack(
         index: _index,
-        children: const [
-          DashboardScreen(),
-          CameraStreamScreen(),
+        children: [
+          const DashboardScreen(),
+          CameraStreamScreen(active: _index == 1),
         ],
       ),
       bottomNavigationBar: NavigationBar(

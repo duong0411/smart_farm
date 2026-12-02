@@ -79,11 +79,13 @@ docker compose up -d --build
 
 ### App mobile — nhận diện sâu bọ on-device (ncnn)
 
-Tab **Camera & Sâu bọ**:
+Tab **Camera & Sâu bọ** hỗ trợ 2 nguồn đầu vào trực tiếp trên app (không cần ESP32-CAM):
 
-- Stream JPEG MQTT từ ESP32-CAM (`tele/{chip}_cam/frame`, AES)
-- Infer YOLOv8 **trên máy** (plugin `pest_ncnn`) → khung + nhãn tiếng Việt
+- **Camera điện thoại**: xem trực tiếp từ camera sau/trước, bật đèn flash, chụp 1 ảnh phân tích
+- **Link RTSP**: nhập URL `rtsp://...` (có tùy chọn RTSP over TCP), phát và bắt frame trực tiếp qua `media_kit`
+- Infer YOLOv8 **trên máy** (plugin `pest_ncnn`) → khung + nhãn tiếng Việt realtime
 - 5 lớp: Cảm biến nhiệt độ, Cây, Hoa, Ống vòi, **Sâu bọ**
+- Khi kết nối MQTT sẽ đồng bộ số lượng sâu lên `tele/{chip}_pest/status` cho Xiaozhi MCP
 
 **Nguồn model (máy DESKTOP-ADN7I0K):** `D:\duongpv\smart_farm\bestsau.onnx`  
 (Ultralytics 8.4.216, dataset `nhandiensau-1`, input `1×3×640×640`, output `1×9×8400`)
