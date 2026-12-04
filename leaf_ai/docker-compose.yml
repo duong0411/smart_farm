@@ -1,4 +1,5 @@
-# Smart Farm — Leaf Disease AI (:3090)
+# Smart Farm — Leaf Disease AI (:3090) — standalone
+# Prefer full stack: D:\duongpv\smart_farm\docker-compose.yml
 # Public: api.duynguyen.io.vn → localhost:3090 (Cloudflared)
 services:
   leaf-ai:

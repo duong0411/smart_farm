@@ -18,7 +18,7 @@
  *  cmnd/123_pump|/light|/fan1|/fan2/POWER   ON|OFF (MANUAL)
  *    (fan1 & fan2 cùng kênh L298 — bật/tắt cả 2 quạt)
  *  cmnd/123_co2_cal/SET                 calibrate R0 ngoài trời
- *  AUTO: CO2 >= co2FanOn → quạt; đất khô → bơm (L298)
+ *  AUTO: CO2 ppm >= co2FanOn → quạt; ẩm đất % < soilOnPct → bơm (L298)
  *  tele/... status + vitals/rules
  *
  * Thư viện Arduino IDE (ESP32):
@@ -105,7 +105,7 @@ const byte DNS_PORT = 53;
 #define EEPROM_SIZE    512
 #define MAX_WIFI       5
 #define RULES_EEPROM_ADDR 400
-#define RULES_MAGIC    0xBB   // bump: tưới chuẩn khô→bơm; relay active-LOW
+#define RULES_MAGIC    0xBD   // bump: đất theo %, quạt theo ppm — khớp app
 
 #define TELEMETRY_MS   5000
 #define SENSOR_FAST_MS  400
@@ -125,6 +125,10 @@ const byte DNS_PORT = 53;
 #define ADC_RAW_MAX    4095
 #define ADC_SCALE_MAX  1023
 
+// Hiệu chuẩn mặc định cảm biến đất điện dung (giống ESP8266): khô ~900, ướt ~350
+#define CAL_DRY_ADC    900
+#define CAL_WET_ADC    350
+
 // MQ135: RL trên module thường ~10k–20k; dùng 10k mặc định
 #define MQ135_RL_OHM   10000.0f
 #define MQ135_VCC      5.0f
@@ -142,12 +146,14 @@ enum ControlMode : uint8_t { MODE_MANUAL = 0, MODE_AUTO = 1 };
 struct AutoRules {
   uint8_t  magic;
   uint8_t  mode;
-  uint16_t soilDryOn;       // ADC >= → bật bơm (đất khô — cần tưới)
-  uint16_t soilWetOff;      // ADC <= → tắt bơm (đất đủ ẩm)
+  uint8_t  soilOnPct;       // ẩm đất % < → bật bơm
+  uint8_t  soilOffPct;      // ẩm đất % >= → tắt bơm
+  uint16_t calDryAdc;       // ADC khi đất khô (0%)
+  uint16_t calWetAdc;       // ADC khi đất ướt (100%)
   uint16_t waterEmptyThr;   // ADC thấp hơn (hoặc cao hơn nếu invert) → hết nước
   uint8_t  waterEmptyInvert;// 0: ADC thấp = hết (module thường); 1: ADC cao = hết
-  uint16_t co2FanOn;        // chỉ số CO2 >= → bật quạt (mặc định 500)
-  uint16_t co2FanOff;       // chỉ số CO2 <= → tắt quạt (hysteresis)
+  uint16_t co2FanOn;        // CO2 ppm >= → bật quạt (mặc định 1000)
+  uint16_t co2FanOff;       // CO2 ppm <= → tắt quạt (hysteresis, mặc định 800)
   uint8_t  co2AdcInvert;    // 1: đảo ADC (AO giảm khi có khí)
   uint8_t  darkLightOn;     // 1: tối → đèn
   uint8_t  buzzerOnEmpty;
@@ -199,7 +205,8 @@ String fan2State = "OFF";
 
 float lastTemp = NAN;
 float lastHumi = NAN;
-int lastSoilRaw = 0;
+int lastSoilRaw = 0;   // ADC 0..1023
+int lastSoilPct = 0;   // % độ ẩm đất 0..100 (khớp app)
 int lastWaterRaw = 0;
 int lastCo2AdcHw = 0;   // ADC phần cứng thật
 int lastCo2Raw = 0;     // chỉ số dùng UI/quạt (đã đảo nếu co2AdcInvert)
@@ -350,6 +357,21 @@ int readAdcScaled(uint8_t pin) {
   return (int)(sum / n);
 }
 
+/** ADC (0..1023) → % độ ẩm đất: calDryAdc = 0%, calWetAdc = 100%. */
+int soilToPercent(int raw) {
+  int dry = (int)rules.calDryAdc;
+  int wet = (int)rules.calWetAdc;
+  if (dry == wet) { dry = CAL_DRY_ADC; wet = CAL_WET_ADC; }
+  int lo = dry < wet ? dry : wet;
+  int hi = dry < wet ? wet : dry;
+  if (raw < lo) raw = lo;
+  if (raw > hi) raw = hi;
+  long pct = ((long)(raw - dry) * 100L) / (long)(wet - dry);
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  return (int)pct;
+}
+
 /** Rs từ điện áp AO (giả định VCC module 5V, AO chia về ~0..3.3V trên ESP). */
 float mq135RsFromAdc(int scaled0_1023) {
   float adc = (float)scaled0_1023;
@@ -397,28 +419,31 @@ int co2IndexFromHw(int adcHw) {
   return adcHw;
 }
 
-/** AUTO: CO2 >= co2FanOn → bật; CO2 <= co2FanOff → tắt (hysteresis). */
+/** AUTO: ppm >= co2FanOn → bật; ppm <= co2FanOff → tắt (cùng số ppm hiển thị trên app/TFT). */
 bool wantFansFromCo2(bool currentlyOn) {
   int onThr = (int)rules.co2FanOn;
   int offThr = (int)rules.co2FanOff;
   if (offThr >= onThr) offThr = onThr - 50;
   if (offThr < 0) offThr = 0;
-  if (currentlyOn) return lastCo2Raw > offThr;
-  return lastCo2Raw >= onThr;
+  if (isnan(lastCo2Ppm)) return currentlyOn;
+  int ppm = (int)(lastCo2Ppm + 0.5f);
+  if (currentlyOn) return ppm > offThr;
+  return ppm >= onThr;
 }
 
 // ─── Rules EEPROM ────────────────────────────────────────────
 void defaultRules() {
   rules.magic = RULES_MAGIC;
   rules.mode = MODE_AUTO;     // AUTO: tối→đèn, đất khô→bơm, CO2→quạt
-  // Cảm biến đất điện dung: khô ~900–1023 → tưới; ẩm ~300–500 → dừng
-  rules.soilDryOn = 850;      // ADC >= → bật bơm
-  rules.soilWetOff = 550;     // ADC <= → tắt bơm
+  rules.soilOnPct = 40;       // ẩm < 40% → bật bơm
+  rules.soilOffPct = 55;      // ẩm >= 55% → tắt bơm
+  rules.calDryAdc = CAL_DRY_ADC;
+  rules.calWetAdc = CAL_WET_ADC;
   // Có nước ~360–500 → thr=280: ADC<=280 mới hết; ADC 360/500 = còn nước
   rules.waterEmptyThr = 280;
   rules.waterEmptyInvert = 0;
-  rules.co2FanOn = 500;    // CO2 >= 500 → bật quạt
-  rules.co2FanOff = 450;   // CO2 <= 450 → tắt (hysteresis)
+  rules.co2FanOn = 1000;   // CO2 >= 1000 ppm → bật quạt
+  rules.co2FanOff = 800;   // CO2 <= 800 ppm → tắt (hysteresis)
   rules.co2AdcInvert = 1;  // AO phần cứng giảm khi có khí → phải đảo
   rules.darkLightOn = 1;
   rules.buzzerOnEmpty = 1;
@@ -442,11 +467,17 @@ void loadRules() {
     defaultRules();
     saveRules();
   }
-  // Đất: dryOn phải cao hơn wetOff (khô = ADC cao)
-  if (rules.soilDryOn < rules.soilWetOff) {
-    uint16_t t = rules.soilDryOn;
-    rules.soilDryOn = rules.soilWetOff;
-    rules.soilWetOff = t;
+  if (rules.soilOnPct > 100) rules.soilOnPct = 40;
+  if (rules.soilOffPct > 100) rules.soilOffPct = 55;
+  if (rules.soilOnPct > rules.soilOffPct) {
+    uint8_t t = rules.soilOnPct;
+    rules.soilOnPct = rules.soilOffPct;
+    rules.soilOffPct = t;
+  }
+  if (rules.calDryAdc > ADC_SCALE_MAX || rules.calWetAdc > ADC_SCALE_MAX ||
+      rules.calDryAdc == rules.calWetAdc) {
+    rules.calDryAdc = CAL_DRY_ADC;
+    rules.calWetAdc = CAL_WET_ADC;
   }
   if (rules.co2FanOff >= rules.co2FanOn) {
     if (rules.co2FanOn > 50) rules.co2FanOff = rules.co2FanOn - 50;
@@ -607,10 +638,10 @@ void uiDrawHome() {
   }
 
   // Soil
-  if (uiPrev.soil != lastSoilRaw) {
-    snprintf(buf, sizeof(buf), "Dat %d", lastSoilRaw);
+  if (uiPrev.soil != lastSoilPct) {
+    snprintf(buf, sizeof(buf), "Dat %d%%", lastSoilPct);
     tftField(8, 64, 2, ST77XX_WHITE, 10, buf);
-    uiPrev.soil = lastSoilRaw;
+    uiPrev.soil = lastSoilPct;
   }
 
   // Water
@@ -625,10 +656,10 @@ void uiDrawHome() {
     uiPrev.waterEmpty = isWaterEmpty;
   }
 
-  // CO2 — hiện ADC (điều khiển quạt) + ppm tham khảo
+  // CO2 — hiện ppm (cùng giá trị app/MQTT); chỉ số ADC dùng điều khiển quạt
   if (uiPrev.co2Raw != lastCo2Raw || uiPrev.co2Ppm != lastCo2Ppm) {
-    snprintf(buf, sizeof(buf), "CO2 %d", lastCo2Raw);
-    tftField(8, 92, 2, ST77XX_WHITE, 10, buf);
+    snprintf(buf, sizeof(buf), "CO2 %.0fppm", isnan(lastCo2Ppm) ? 0.0f : lastCo2Ppm);
+    tftField(8, 92, 2, ST77XX_WHITE, 12, buf);
     uiPrev.co2Raw = lastCo2Raw;
     uiPrev.co2Ppm = lastCo2Ppm;
   }
@@ -837,20 +868,23 @@ void applyAutoLogic() {
 
   if (rules.mode != MODE_AUTO) return;
 
-  // Bơm tưới chuẩn: đất khô (ADC cao) → bật; đủ ẩm (ADC thấp) → tắt
+  // Bơm theo % ẩm đất (giống ESP8266/app): < onPct → bật; >= offPct → tắt
+  int onThr = (int)rules.soilOnPct;
+  int offThr = (int)rules.soilOffPct;
+  if (onThr > offThr) { int t = onThr; onThr = offThr; offThr = t; }
   bool wantPump;
   if (pumpState == "ON") {
-    wantPump = (lastSoilRaw > (int)rules.soilWetOff);   // tắt khi ADC <= wetOff
+    wantPump = (lastSoilPct < offThr);
   } else {
-    wantPump = (lastSoilRaw >= (int)rules.soilDryOn);   // bật khi ADC >= dryOn
+    wantPump = (lastSoilPct < onThr);
   }
   if (rules.pumpLockOnEmpty && isWaterEmpty) wantPump = false;
   if ((pumpState == "ON") != wantPump) {
     setPump(wantPump);
     pubPump();
-    Serial.printf("AUTO bom => %s (soil=%d dry>=%u wet<=%u empty=%d)\n",
-                  wantPump ? "ON" : "OFF", lastSoilRaw,
-                  rules.soilDryOn, rules.soilWetOff, isWaterEmpty ? 1 : 0);
+    Serial.printf("AUTO bom => %s (dat=%d%% adc=%d on<%d off>=%d empty=%d)\n",
+                  wantPump ? "ON" : "OFF", lastSoilPct, lastSoilRaw,
+                  onThr, offThr, isWaterEmpty ? 1 : 0);
   }
 
   // Quạt ON/OFF theo CO2 (mặc định >= 500 bật)
@@ -860,8 +894,8 @@ void applyAutoLogic() {
     setBothFans(wantFans);
     pubFan1();
     pubFan2();
-    Serial.printf("AUTO fan => %s (CO2=%d thr on=%u off=%u)\n",
-                  wantFans ? "ON" : "OFF", lastCo2Raw,
+    Serial.printf("AUTO fan => %s (CO2=%.0fppm thr on=%u off=%u)\n",
+                  wantFans ? "ON" : "OFF", isnan(lastCo2Ppm) ? 0.0f : lastCo2Ppm,
                   rules.co2FanOn, rules.co2FanOff);
   }
 }
@@ -875,7 +909,10 @@ void mqttPub(const char* device, const String& payload) {
 void pubOnline() { mqttPub(CHIP_ID, "online"); }
 void pubTemp(float t) { mqttPub(DEV_TEMP, "{\"value\":" + String(t, 1) + "}"); }
 void pubHumi(float h) { mqttPub(DEV_HUMI, "{\"value\":" + String(h, 1) + "}"); }
-void pubSoil() { mqttPub(DEV_SOIL, "{\"value\":" + String(lastSoilRaw) + "}"); }
+void pubSoil() {
+  mqttPub(DEV_SOIL, "{\"value\":" + String(lastSoilPct) +
+                    ",\"adc\":" + String(lastSoilRaw) + "}");
+}
 void pubWater() {
   mqttPub(DEV_WATER, String("{\"value\":") + lastWaterRaw +
                       ",\"empty\":" + String(isWaterEmpty ? 1 : 0) + "}");
@@ -911,8 +948,10 @@ void pubMode() {
 void pubRules() {
   String j = "{";
   j += "\"mode\":\"" + String(rules.mode == MODE_AUTO ? "AUTO" : "MANUAL") + "\",";
-  j += "\"soilDryOn\":" + String(rules.soilDryOn) + ",";
-  j += "\"soilWetOff\":" + String(rules.soilWetOff) + ",";
+  j += "\"soilOnPct\":" + String(rules.soilOnPct) + ",";
+  j += "\"soilOffPct\":" + String(rules.soilOffPct) + ",";
+  j += "\"calDryAdc\":" + String(rules.calDryAdc) + ",";
+  j += "\"calWetAdc\":" + String(rules.calWetAdc) + ",";
   j += "\"waterEmptyThr\":" + String(rules.waterEmptyThr) + ",";
   j += "\"waterEmptyInvert\":" + String(rules.waterEmptyInvert ? 1 : 0) + ",";
   j += "\"co2FanOn\":" + String(rules.co2FanOn) + ",";
@@ -930,9 +969,14 @@ void pubVitals() {
   String j = "{";
   j += "\"temp\":" + String(isnan(lastTemp) ? 0 : lastTemp, 1) + ",";
   j += "\"humi\":" + String(isnan(lastHumi) ? 0 : lastHumi, 1) + ",";
-  j += "\"soil\":" + String(lastSoilRaw) + ",";
+  j += "\"soil\":" + String(lastSoilPct) + ",";
+  j += "\"soilAdc\":" + String(lastSoilRaw) + ",";
+  j += "\"soilOnPct\":" + String(rules.soilOnPct) + ",";
+  j += "\"soilOffPct\":" + String(rules.soilOffPct) + ",";
   j += "\"water\":" + String(lastWaterRaw) + ",";
   j += "\"waterEmpty\":" + String(isWaterEmpty ? 1 : 0) + ",";
+  j += "\"co2FanOn\":" + String(rules.co2FanOn) + ",";
+  j += "\"co2FanOff\":" + String(rules.co2FanOff) + ",";
   j += "\"co2Raw\":" + String(lastCo2Raw) + ",";
   j += "\"co2Hw\":" + String(lastCo2AdcHw) + ",";
   j += "\"co2Ppm\":" + String(isnan(lastCo2Ppm) ? 0 : lastCo2Ppm, 0) + ",";
@@ -1002,14 +1046,14 @@ void handleRulesPayload(String cmd) {
   Serial.printf("Rules RX (%u): %s\n", (unsigned)cmd.length(), cmd.c_str());
   if (cmd.length() < 2) return;
 
-  if (!jsonHasKey(cmd, "soilDryOn") && !jsonHasKey(cmd, "co2FanOn") &&
+  if (!jsonHasKey(cmd, "soilOnPct") && !jsonHasKey(cmd, "co2FanOn") &&
       (cmd.indexOf("AUTO") >= 0 || cmd.indexOf("MANUAL") >= 0) &&
       !cmd.startsWith("{")) {
     handleModePayload(cmd);
     return;
   }
 
-  if (!(cmd.startsWith("{") || jsonHasKey(cmd, "soilDryOn") ||
+  if (!(cmd.startsWith("{") || jsonHasKey(cmd, "soilOnPct") ||
         jsonHasKey(cmd, "co2FanOn") || jsonHasKey(cmd, "waterEmptyThr"))) {
     Serial.println(F("Rules: payload khong nhan dien JSON"));
     return;
@@ -1022,17 +1066,25 @@ void handleRulesPayload(String cmd) {
     if (m.indexOf("AUTO") >= 0) rules.mode = MODE_AUTO;
     else if (m.indexOf("MANUAL") >= 0) rules.mode = MODE_MANUAL;
   }
-  if (jsonHasKey(cmd, "soilDryOn")) {
-    int v = jsonInt(cmd, "soilDryOn", rules.soilDryOn);
+  if (jsonHasKey(cmd, "soilOnPct")) {
+    int v = jsonInt(cmd, "soilOnPct", rules.soilOnPct);
     if (v < 0) v = 0;
-    if (v > ADC_SCALE_MAX) v = ADC_SCALE_MAX;
-    rules.soilDryOn = (uint16_t)v;
+    if (v > 100) v = 100;
+    rules.soilOnPct = (uint8_t)v;
   }
-  if (jsonHasKey(cmd, "soilWetOff")) {
-    int v = jsonInt(cmd, "soilWetOff", rules.soilWetOff);
+  if (jsonHasKey(cmd, "soilOffPct")) {
+    int v = jsonInt(cmd, "soilOffPct", rules.soilOffPct);
     if (v < 0) v = 0;
-    if (v > ADC_SCALE_MAX) v = ADC_SCALE_MAX;
-    rules.soilWetOff = (uint16_t)v;
+    if (v > 100) v = 100;
+    rules.soilOffPct = (uint8_t)v;
+  }
+  if (jsonHasKey(cmd, "calDryAdc")) {
+    int v = jsonInt(cmd, "calDryAdc", rules.calDryAdc);
+    if (v >= 0 && v <= ADC_SCALE_MAX) rules.calDryAdc = (uint16_t)v;
+  }
+  if (jsonHasKey(cmd, "calWetAdc")) {
+    int v = jsonInt(cmd, "calWetAdc", rules.calWetAdc);
+    if (v >= 0 && v <= ADC_SCALE_MAX) rules.calWetAdc = (uint16_t)v;
   }
   if (jsonHasKey(cmd, "waterEmptyThr")) {
     int v = jsonInt(cmd, "waterEmptyThr", rules.waterEmptyThr);
@@ -1046,13 +1098,13 @@ void handleRulesPayload(String cmd) {
   if (jsonHasKey(cmd, "co2FanOn")) {
     int v = jsonInt(cmd, "co2FanOn", rules.co2FanOn);
     if (v < 0) v = 0;
-    if (v > ADC_SCALE_MAX) v = ADC_SCALE_MAX;
+    if (v > 5000) v = 5000;
     rules.co2FanOn = (uint16_t)v;
   }
   if (jsonHasKey(cmd, "co2FanOff")) {
     int v = jsonInt(cmd, "co2FanOff", rules.co2FanOff);
     if (v < 0) v = 0;
-    if (v > ADC_SCALE_MAX) v = ADC_SCALE_MAX;
+    if (v > 5000) v = 5000;
     rules.co2FanOff = (uint16_t)v;
   }
   if (jsonHasKey(cmd, "co2AdcInvert")) {
@@ -1066,12 +1118,16 @@ void handleRulesPayload(String cmd) {
     if (r0 >= 100.0f) rules.mq135R0 = r0;
   }
 
-  // Đất: dryOn phải cao hơn wetOff
-  if (rules.soilDryOn < rules.soilWetOff) {
-    uint16_t t = rules.soilDryOn;
-    rules.soilDryOn = rules.soilWetOff;
-    rules.soilWetOff = t;
+  if (rules.soilOnPct > rules.soilOffPct) {
+    uint8_t t = rules.soilOnPct;
+    rules.soilOnPct = rules.soilOffPct;
+    rules.soilOffPct = t;
   }
+  if (rules.calDryAdc == rules.calWetAdc) {
+    rules.calDryAdc = CAL_DRY_ADC;
+    rules.calWetAdc = CAL_WET_ADC;
+  }
+  lastSoilPct = soilToPercent(lastSoilRaw);
   if (rules.co2FanOff >= rules.co2FanOn) {
     if (rules.co2FanOn > 50) rules.co2FanOff = rules.co2FanOn - 50;
     else rules.co2FanOff = 0;
@@ -1083,8 +1139,8 @@ void handleRulesPayload(String cmd) {
   pubVitals();
   if (rules.mode == MODE_AUTO) applyAutoLogic();
   beep(30);
-  Serial.printf("Rules OK soil dry>=%u wet<=%u co2Fan on=%u off=%u\n",
-                rules.soilDryOn, rules.soilWetOff,
+  Serial.printf("Rules OK dat on<%u%% off>=%u%% co2Fan on=%u off=%u\n",
+                rules.soilOnPct, rules.soilOffPct,
                 rules.co2FanOn, rules.co2FanOff);
 }
 
@@ -1329,6 +1385,7 @@ void setup() {
   // Đọc nước lần đầu — không báo hết/còi cho tới khi debounce
   lastWaterRaw = readAdcScaled(PIN_WATER);
   lastSoilRaw = readAdcScaled(PIN_SOIL);
+  lastSoilPct = soilToPercent(lastSoilRaw);
   waterEmptyHits = 0;
   waterOkHits = 0;
   isWaterEmpty = false;
@@ -1374,6 +1431,7 @@ void loop() {
     lastFastRead = now;
 
     lastSoilRaw = readAdcScaled(PIN_SOIL);
+    lastSoilPct = soilToPercent(lastSoilRaw);
     lastWaterRaw = readAdcScaled(PIN_WATER);
     lastCo2AdcHw = readAdcScaled(PIN_CO2);
     lastCo2Raw = co2IndexFromHw(lastCo2AdcHw);  // đảo nếu AO ngược
@@ -1387,7 +1445,7 @@ void loop() {
       pubVitals();
     }
 
-    isSoilDry = (lastSoilRaw >= (int)rules.soilDryOn);
+    isSoilDry = (lastSoilPct < (int)rules.soilOnPct);
 
     bool dark = (digitalRead(PIN_LDR) == HIGH);
     if (dark != isDark) {

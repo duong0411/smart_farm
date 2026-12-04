@@ -11,7 +11,25 @@ Firmware ESP32 + app Flutter cho nhà kính thông minh: cảm biến, bơm / đ
 | `mobile/` | App Flutter (Android + iOS) |
 | `leaf_ai/` | Server AI sâu bệnh + firmware ESP32-CAM Capture |
 | `server/xiaozhi_mcp_bridge/` | Bridge Docker Xiaozhi MCP → MQTT Smart Farm (`CHIP_ID=123`) |
+| `docker-compose.yml` | **Stack đầy đủ**: Leaf AI + Xiaozhi MCP (số sâu bọ lấy từ app điện thoại) |
 | `.github/workflows/release.yml` | Build APK + IPA và tạo GitHub Release |
+
+## Docker — chạy cả stack server
+
+```bat
+cd D:\duongpv\smart_farm
+copy .env.example .env
+REM dán XIAOZHI_URL (wss://…?token=…) vào .env — không commit JWT
+
+docker compose up -d --build
+```
+
+| Service | Port | URL / ghi chú |
+|---------|------|----------------|
+| `leaf-ai` | 3090 | http://127.0.0.1:3090/health |
+| `xiaozhi-mcp-smartfarm` | 8791 | http://127.0.0.1:8791/health · `/pest` |
+
+Chi tiết: [`DOCKER.md`](DOCKER.md). Stack **không** đẩy mặc định AUTO nước lên board.
 
 ## MQTT (khớp firmware)
 
@@ -58,11 +76,13 @@ docker compose up -d --build
 
 ### App mobile — nhận diện sâu bọ on-device (ncnn)
 
-Tab **Camera & Sâu bọ**:
+Tab **Camera & Sâu bọ** hỗ trợ 2 nguồn đầu vào trực tiếp trên app (không cần ESP32-CAM):
 
-- Stream JPEG MQTT từ ESP32-CAM (`tele/{chip}_cam/frame`, AES)
-- Infer YOLOv8 **trên máy** (plugin `pest_ncnn`) → khung + nhãn tiếng Việt
+- **Camera điện thoại**: xem trực tiếp từ camera sau/trước, bật đèn flash, chụp 1 ảnh phân tích
+- **Link RTSP**: nhập URL `rtsp://...` (có tùy chọn RTSP over TCP), phát và bắt frame trực tiếp qua `media_kit`
+- Infer YOLOv8 **trên máy** (plugin `pest_ncnn`) → khung + nhãn tiếng Việt realtime
 - 5 lớp: Cảm biến nhiệt độ, Cây, Hoa, Ống vòi, **Sâu bọ**
+- Khi kết nối MQTT sẽ đồng bộ số lượng sâu lên `tele/{chip}_pest/status` cho Xiaozhi MCP
 
 **Nguồn model (máy DESKTOP-ADN7I0K):** `D:\duongpv\smart_farm\bestsau.onnx`  
 (Ultralytics 8.4.216, dataset `nhandiensau-1`, input `1×3×640×640`, output `1×9×8400`)

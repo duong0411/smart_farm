@@ -19,9 +19,9 @@ class _HomeShellState extends State<HomeShell> {
     return Scaffold(
       body: IndexedStack(
         index: _index,
-        children: const [
-          DashboardScreen(),
-          CameraStreamScreen(),
+        children: [
+          const DashboardScreen(),
+          CameraStreamScreen(active: _index == 1),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -38,7 +38,7 @@ class _HomeShellState extends State<HomeShell> {
           NavigationDestination(
             icon: Icon(Icons.videocam_outlined),
             selectedIcon: Icon(Icons.videocam, color: AppColors.water),
-            label: 'Sâu bọ',
+            label: 'Camera',
           ),
         ],
       ),

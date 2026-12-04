@@ -1,3 +1,5 @@
+# Standalone bridge only. Prefer root stack:
+#   D:\duongpv\smart_farm\docker-compose.yml  →  docker compose up -d --build
 services:
   xiaozhi-mcp-smartfarm:
     build: .
